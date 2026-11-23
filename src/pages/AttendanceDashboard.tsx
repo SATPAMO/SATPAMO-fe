@@ -180,6 +180,12 @@ export function AttendanceDashboard() {
   // --- Geofence State ---
   const [isGeofenceActive, setIsGeofenceActive] = useState<boolean>(true);
   const [geofenceRadius, setGeofenceRadius] = useState<number>(100);
+  const [geofenceLat, setGeofenceLat] = useState<number>(-7.9683715);
+  const [geofenceLon, setGeofenceLon] = useState<number>(112.5925326);
+  const [isGettingGps, setIsGettingGps] = useState<boolean>(false);
+  const [isEditingCoords, setIsEditingCoords] = useState<boolean>(false);
+  const [customLatInput, setCustomLatInput] = useState<string>("-7.9683715");
+  const [customLonInput, setCustomLonInput] = useState<string>("112.5925326");
 
   // --- Mobile Drawer State ---
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
@@ -261,13 +267,13 @@ export function AttendanceDashboard() {
       ruang: activeRoom,
       pin: currentPin,
       geofence: isGeofenceActive ? "ON" : "OFF",
-      lat: -6.89042,
-      lon: 107.61031,
+      lat: geofenceLat,
+      lon: geofenceLon,
       radius: isGeofenceActive ? geofenceRadius : 0,
       timestamp: qrTimestamp,
       nonce: qrNonce,
     });
-  }, [activeClass, activeRoom, currentPin, isGeofenceActive, geofenceRadius, qrTimestamp, qrNonce]);
+  }, [activeClass, activeRoom, currentPin, isGeofenceActive, geofenceRadius, geofenceLat, geofenceLon, qrTimestamp, qrNonce]);
 
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
@@ -289,23 +295,158 @@ export function AttendanceDashboard() {
     triggerToast("Token QR sesi berhasil di-generate ulang!");
   };
 
-  const handleToggleGeofence = async () => {
-    const nextState = !isGeofenceActive;
-    setIsGeofenceActive(nextState);
+  // Ambil data geofence aktif dari backend saat kelas dipilih
+  useEffect(() => {
+    attendanceApi
+      .getActiveGeofence(activeClass?.id)
+      .then((res) => {
+        if (res.data) {
+          setIsGeofenceActive(res.data.isActive ?? true);
+          if (res.data.radius) setGeofenceRadius(res.data.radius);
+          if (res.data.latitude) {
+            setGeofenceLat(res.data.latitude);
+            setCustomLatInput(res.data.latitude.toString());
+          }
+          if (res.data.longitude) {
+            setGeofenceLon(res.data.longitude);
+            setCustomLonInput(res.data.longitude.toString());
+          }
+        }
+      })
+      .catch(() => {});
+  }, [activeClass?.id]);
+
+  const handleSetCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      triggerToast("Browser Anda tidak mendukung deteksi lokasi GPS.");
+      return;
+    }
+    setIsGettingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = parseFloat(pos.coords.latitude.toFixed(6));
+        const lon = parseFloat(pos.coords.longitude.toFixed(6));
+        setGeofenceLat(lat);
+        setGeofenceLon(lon);
+        setCustomLatInput(lat.toString());
+        setCustomLonInput(lon.toString());
+        setIsGettingGps(false);
+        try {
+          await attendanceApi.updateGeofenceSession({
+            isActive: isGeofenceActive,
+            radius: geofenceRadius,
+            ruangan: activeRoom,
+            kelasId: activeClass?.id,
+            latitude: lat,
+            longitude: lon,
+          });
+          triggerToast(`Koordinat geofence diperbarui (${lat}, ${lon})!`);
+        } catch {
+          triggerToast("Gagal menyimpan koordinat lokasi ke backend.");
+        }
+      },
+      (err) => {
+        setIsGettingGps(false);
+        triggerToast("Gagal mengambil GPS: " + err.message);
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const handleSaveCustomCoords = async () => {
+    const lat = parseFloat(customLatInput);
+    const lon = parseFloat(customLonInput);
+    if (isNaN(lat) || isNaN(lon)) {
+      triggerToast("Koordinat tidak valid. Masukkan angka latitude dan longitude.");
+      return;
+    }
+    setGeofenceLat(lat);
+    setGeofenceLon(lon);
+    setIsEditingCoords(false);
     try {
       await attendanceApi.updateGeofenceSession({
-        isActive: nextState,
+        isActive: isGeofenceActive,
         radius: geofenceRadius,
         ruangan: activeRoom,
         kelasId: activeClass?.id,
+        latitude: lat,
+        longitude: lon,
       });
-      if (nextState) {
-        triggerToast(`Area Geofence DIAKTIFKAN (${geofenceRadius}m ${activeRoom}). Mahasiswa dapat presensi.`);
-      } else {
-        triggerToast("Area Geofence DINONAKTIFKAN. Mahasiswa tidak dapat presensi.");
-      }
+      triggerToast(`Titik koordinat geofence berhasil dikalibrasi ke (${lat}, ${lon})!`);
     } catch {
-      triggerToast(nextState ? `Area Geofence DIAKTIFKAN (${geofenceRadius}m ${activeRoom})` : "Area Geofence DINONAKTIFKAN");
+      triggerToast("Gagal menyimpan koordinat lokasi ke backend.");
+    }
+  };
+
+  const handleToggleGeofence = async () => {
+    const nextState = !isGeofenceActive;
+    if (nextState) {
+      // Dosen menyalakan geofencing -> Otomatis ambil lokasi GPS di mana dosen tersebut berada saat ini!
+      setIsGeofenceActive(true);
+      triggerToast("Mendeteksi lokasi GPS Dosen saat ini...");
+      if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const lat = parseFloat(pos.coords.latitude.toFixed(6));
+            const lon = parseFloat(pos.coords.longitude.toFixed(6));
+            setGeofenceLat(lat);
+            setGeofenceLon(lon);
+            try {
+              await attendanceApi.updateGeofenceSession({
+                isActive: true,
+                radius: geofenceRadius,
+                ruangan: activeRoom,
+                kelasId: activeClass?.id,
+                latitude: lat,
+                longitude: lon,
+              });
+              triggerToast(`Area Geofence DIAKTIFKAN pada posisi Dosen (${lat}, ${lon}) radius ${geofenceRadius}m.`);
+            } catch {
+              triggerToast("Gagal menyimpan sesi geofence ke server.");
+            }
+          },
+          async (err) => {
+            triggerToast(`Peringatan GPS: ${err.message}. Menggunakan titik tersimpan.`);
+            try {
+              await attendanceApi.updateGeofenceSession({
+                isActive: true,
+                radius: geofenceRadius,
+                ruangan: activeRoom,
+                kelasId: activeClass?.id,
+                latitude: geofenceLat,
+                longitude: geofenceLon,
+              });
+            } catch {}
+          },
+          { enableHighAccuracy: true, timeout: 8000 }
+        );
+      } else {
+        await attendanceApi.updateGeofenceSession({
+          isActive: true,
+          radius: geofenceRadius,
+          ruangan: activeRoom,
+          kelasId: activeClass?.id,
+          latitude: geofenceLat,
+          longitude: geofenceLon,
+        });
+        triggerToast(`Area Geofence DIAKTIFKAN (${geofenceRadius}m).`);
+      }
+    } else {
+      // Dosen mematikan geofence -> Bebas Lokasi
+      setIsGeofenceActive(false);
+      try {
+        await attendanceApi.updateGeofenceSession({
+          isActive: false,
+          radius: geofenceRadius,
+          ruangan: activeRoom,
+          kelasId: activeClass?.id,
+          latitude: geofenceLat,
+          longitude: geofenceLon,
+        });
+        triggerToast("Area Geofence DINONAKTIFKAN (Bebas Lokasi). Mahasiswa dapat presensi tanpa batasan jarak.");
+      } catch {
+        triggerToast("Area Geofence DINONAKTIFKAN (Bebas Lokasi)");
+      }
     }
   };
 
@@ -317,6 +458,8 @@ export function AttendanceDashboard() {
         radius: rad,
         ruangan: activeRoom,
         kelasId: activeClass?.id,
+        latitude: geofenceLat,
+        longitude: geofenceLon,
       });
       triggerToast(`Radius toleransi geofence diatur ke ${rad} meter`);
     } catch {
@@ -1243,12 +1386,37 @@ export function AttendanceDashboard() {
                             {isGeofenceActive ? `Radius ${geofenceRadius}m (Aktif)` : "Bebas Lokasi (Nonaktif)"}
                           </p>
                           <p className="text-[11px] font-mono text-slate-700 font-bold mt-0.5 truncate">
-                            {isGeofenceActive ? `-6.89042, 107.61031 (${activeRoom})` : "GPS: Bebas Lokasi"}
+                            {isGeofenceActive
+                              ? `${geofenceLat.toFixed(5)}, ${geofenceLon.toFixed(5)} (${activeRoom})`
+                              : "GPS: Bebas Lokasi"}
                           </p>
                         </div>
 
-                        {/* Switch Button */}
-                        <div className="shrink-0">
+                        {/* Switch Button & Actions */}
+                        <div className="shrink-0 flex items-center gap-2">
+                          {isGeofenceActive && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setIsEditingCoords(!isEditingCoords)}
+                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold shadow-xs transition-colors flex items-center gap-1"
+                                title="Kalibrasi koordinat latitude & longitude secara manual"
+                              >
+                                <Settings className="w-3 h-3" />
+                                {isEditingCoords ? "Tutup" : "Kalibrasi"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleSetCurrentLocation}
+                                disabled={isGettingGps}
+                                className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold shadow-xs transition-colors flex items-center gap-1"
+                                title="Set titik tengah koordinat geofence ke posisi GPS browser saat ini"
+                              >
+                                <MapPin className="w-3 h-3" />
+                                {isGettingGps ? "Mencari GPS..." : "Set GPS Saya"}
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={handleToggleGeofence}
@@ -1257,7 +1425,7 @@ export function AttendanceDashboard() {
                             }`}
                             role="switch"
                             aria-checked={isGeofenceActive}
-                            title={isGeofenceActive ? "Klik untuk mematikan area geofence" : "Klik untuk menyalakan area geofence"}
+                            title={isGeofenceActive ? "Klik untuk mematikan area geofence (Bebas Lokasi)" : "Klik untuk menyalakan area geofence"}
                           >
                             <span
                               aria-hidden="true"
@@ -1276,21 +1444,73 @@ export function AttendanceDashboard() {
                         <span className="text-[10px] font-bold text-slate-800 uppercase tracking-wider">
                           Atur Radius:
                         </span>
-                        <div className="flex items-center gap-1.5">
-                          {[25, 50, 100].map((rad) => (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {[25, 50, 100, 250, 500, 1500, 2000].map((rad) => (
                             <button
                               key={rad}
                               type="button"
                               onClick={() => handleRadiusChange(rad)}
-                              className={`px-2.5 py-0.5 rounded-lg text-[10px] font-black transition-all ${
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black transition-all ${
                                 geofenceRadius === rad
                                   ? "bg-slate-950 text-white shadow-xs"
                                   : "bg-white/60 text-slate-800 hover:bg-white"
                               }`}
                             >
-                              {rad}m
+                              {rad >= 1000 ? `${rad / 1000}km` : `${rad}m`}
                             </button>
                           ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Manual Coordinate Calibration Form (when active & editing) */}
+                    {isGeofenceActive && isEditingCoords && (
+                      <div className="pt-2 mt-2 border-t border-black/10 flex flex-col gap-2 bg-white/50 p-2.5 rounded-xl border border-white/70">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10px] font-extrabold text-slate-800 uppercase">
+                            Kalibrasi Titik Koordinat Presensi
+                          </p>
+                          <span className="text-[9px] text-slate-500 font-medium">
+                            Tips: Masukkan titik koordinat kelas atau lokasi Anda
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[9px] font-bold text-slate-700 block mb-0.5">Latitude</label>
+                            <input
+                              type="text"
+                              value={customLatInput}
+                              onChange={(e) => setCustomLatInput(e.target.value)}
+                              className="w-full text-xs font-mono px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-700"
+                              placeholder="-7.96837"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] font-bold text-slate-700 block mb-0.5">Longitude</label>
+                            <input
+                              type="text"
+                              value={customLonInput}
+                              onChange={(e) => setCustomLonInput(e.target.value)}
+                              className="w-full text-xs font-mono px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-700"
+                              placeholder="112.59253"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setIsEditingCoords(false)}
+                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold text-slate-600 hover:bg-black/5"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveCustomCoords}
+                            className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold shadow-xs transition-colors"
+                          >
+                            Simpan Koordinat
+                          </button>
                         </div>
                       </div>
                     )}
