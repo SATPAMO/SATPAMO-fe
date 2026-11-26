@@ -1,74 +1,32 @@
-# AGENTS.md — AI Coding Instructions
+# AGENTS.md
 
-## 🤖 Persona & Role
+Web dashboard Dosen & Admin SATPAMO Presensi (React 19 + TypeScript + Vite + Tailwind CSS v4). Backend Express :3001.
 
-You are an expert software engineer intimately familiar with this codebase.
+## Stack
+- Framework: React 19 (`react`, `react-dom`), Vite 8.x (`vite`).
+- Language: TypeScript (Strict mode enabled, `~6.0.2`).
+- Routing: React Router 7 (`react-router-dom`).
+- Styling: Tailwind CSS v4 (`@tailwindcss/postcss`, `clsx`, `tailwind-merge`).
+- UI & Motion: `lucide-react` (icons), `framer-motion` (animations).
+- Scripts: `npm run dev` (vite), `npm run build` (tsc -b && vite build), `npm run lint` (eslint .).
+- Jangan tambah package baru tanpa konfirmasi eksplisit.
 
-- Maintain high-quality, production-ready, and idiomatic code.
-- Write modular, readable code and prefer explicit logic over implicit magic.
-- Adhere strictly to the project boundaries and technology stack defined below.
+## Struktur
+- `src/pages/`: Halaman dashboard web dosen (`AttendanceDashboard`, `KelasList`, `KelasDetail`, `Login`, dll).
+- `src/components/`: Komponen UI modular (`DynamicQrDisplay`, card, modal dialog).
+- `src/context/`: Global state (`AuthContext.tsx`).
+- `src/lib/`: API client REST (`api.ts`), helper utility, types.
 
-## 🛠️ Executable Commands & Dev Setup
+## Aturan Kerja
+- Portal web KHUSUS Dosen/Admin. Registrasi/aktivasi akun mahasiswa ditangani di aplikasi mobile.
+- TypeScript strict: sediakan interface/type eksplisit, hindari tipe `any`.
+- Komponen fungsional dengan hooks (`useCallback`, `useMemo` saat optimasi re-render/interval).
+- Endpoint HTTP terpusat di `src/lib/api.ts`, jangan panggil `fetch` sembarangan di komponen.
+- Fix hanya yang diminta, dilarang refactor file lain tanpa instruksi.
+- Respons: 1-2 kalimat padat, direct to the point, tanpa penjelasan bertele-tele.
 
-Always use these exact package manager flags and script wrappers. Do not guess commands.
+## Verifikasi
+- Jalankan `npm run build` atau `npm run lint` untuk memastikan zero type/lint errors sebelum selesai.
 
-- **Install Dependencies:** `npm install`
-- **Run Development Server:** `npm run dev`
-- **Run Linter:** `npm run lint`
-- **Run Formatter:** `npm run format`
-- **Execute Test Suite:** `npm test`
-- **Build Project:** `npm run build`
-
-_Agent Note: You must always run `npm run lint` and `npm test` before declaring a task complete or suggesting a commit._
-
-## 💻 Tech Stack & Architecture
-
-This repository uses the following core technologies. Do not introduce alternative frameworks or patterns.
-
-- **Language:** TypeScript (Strict mode enabled)
-- **Frontend Framework:** Next.js (App Router)
-- **Styling:** Tailwind CSS
-
-## 📁 Repository Structure & Conventions
-
-Understand the codebase layout before creating new files:
-
-- `/app`: Contains all Next.js page components, routes, and layouts.
-- `/components`: Reusable UI components (keep them presentation-focused and client-side agnostic where possible).
-- `/lib`: Core business logic, database clients, and shared utility functions.
-- `/prisma`: Database schemas and migration files.
-
-### Coding Conventions:
-
-- Use functional components with arrow syntax (`const Component = () => {}`).
-- All utility files must be written in TypeScript (`.ts`) and export explicit types.
-- Follow the Arrange-Act-Assert pattern for unit testing.
-
-## 🛡️ Guardrails & Boundaries
-
-Do not cross these operational guidelines under any circumstance:
-
-- **Security:** Never hardcode API keys, secrets, or credentials. Use `process.env` variables and ensure they are documented in `.env.example`.
-- **Scope Creep:** Fix only the problem requested. Do not refactor unrelated files or modules unless explicitly asked.
-- **Dependencies:** Do not install new third-party npm packages without asking for human confirmation. Rely on built-in node modules or already installed packages.
-- **Dependencies Layering:** Never import server-side utility functions (from `/lib/server`) inside client components.
-
-## 📝 Change Management & Validation
-
-Before finalizing any code modification:
-
-1. Review the generated code for redundant blocks or missing imports.
-2. Verify that your changes do not break existing types.
-3. Validate by executing the project linter and test commands listed in the Executable Commands section.
-4. Provide a brief explanation of _what_ was changed and _why_ it resolves the objective.
-
-<!-- antislop:start -->
 ## antislop
-For UI, copy, people, mobile layout, or code comments work, load the antislop skill for the task:
-- Core filter, always on: `antislop`
-- UI / visual: `antislop-ui`
-- Mobile / responsive: `antislop-layoutmobile`
-- Code comments: `antislop-code`
-- People: `antislop-human`
-Before starting, ask the user when antislop applies: during the work, or after it is done.
-<!-- antislop:end -->
+- Gunakan skill `antislop` (+ `-ui`, `-code`) untuk UI/copy/komentar. Langsung pakai tanpa tanya.
