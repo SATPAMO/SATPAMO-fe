@@ -72,6 +72,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// Hook sengaja satu berkas dengan provider-nya agar context tidak diekspor ke publik.
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {

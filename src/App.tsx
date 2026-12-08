@@ -46,7 +46,6 @@ function App() {
             <Route path="/register" element={<Register />} />
             <Route path="/aktivasi" element={<AktivasiAkun />} />
             <Route path="/activate" element={<AktivasiAkun />} />
-            <Route path="/check-in" element={<StudentCheckIn />} />
             <Route path="/absen" element={<StudentCheckIn />} />
             
             {/* Protected Dosen Routes */}

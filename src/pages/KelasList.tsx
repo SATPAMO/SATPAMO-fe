@@ -50,6 +50,8 @@ export function KelasList() {
   }, []);
 
   useEffect(() => {
+    // fetchKelas hanya mengubah state setelah await, bukan saat render sinkron.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchKelas();
   }, [fetchKelas]);
 
@@ -249,11 +251,11 @@ export function KelasList() {
                   <div className="flex items-center gap-3 text-xs text-slate-600">
                     <span className="flex items-center gap-1" title="Mahasiswa terdaftar">
                       <Users className="w-3.5 h-3.5 text-sky-600" />
-                      <strong className="text-slate-900">{(k._count?.mahasiswa ?? 0)}</strong> mhs
+                      <strong className="text-slate-900">{k.totalMahasiswa ?? k._count?.mahasiswas ?? 0}</strong> mhs
                     </span>
                     <span className="flex items-center gap-1" title="Catatan presensi">
                       <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-                      <strong className="text-slate-900">{(k._count?.presensi ?? 0)}</strong> sesi
+                      <strong className="text-slate-900">{k.totalPresensi ?? k._count?.attendances ?? 0}</strong> sesi
                     </span>
                   </div>
 

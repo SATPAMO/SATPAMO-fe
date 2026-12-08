@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -16,7 +16,6 @@ import {
   Edit3,
   Clock,
   MapPin,
-  Users,
   AlertCircle,
   AlertTriangle,
   RefreshCw,
@@ -31,106 +30,155 @@ import {
   UploadCloud,
   Download,
   Check,
+  Trash2,
   Loader2
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { kelasApi, type KelasItem } from "../lib/api";
 import { TopHeaderBar } from "../components/TopHeaderBar";
 import { AccountAvatar } from "../components/AccountAvatar";
-import { formatLocationLabel } from "../lib/formatters";
+import { getActiveLocationLabel } from "../lib/formatters";
 
 export interface JadwalItem {
   id: number | string;
   sesi: number;
   mataKuliah: string;
   kelas: string;
-  tanggal: string;
+  hari: string;
   jamMulai: string;
   jamSelesai: string;
   ruangan: string;
-  status: "ongoing" | "upcoming" | "replacement" | "completed";
-  jenisPerubahan?: string;
-  alasanPerubahan?: string;
+  status: "ongoing" | "upcoming" | "unscheduled";
   kelasId?: string;
+  jadwalId?: string | number | null;
   totalMahasiswa?: number;
 }
 
-const initialJadwalList: JadwalItem[] = [
-  {
-    id: 10,
-    sesi: 10,
-    mataKuliah: "Integrasi REST API & State Management Flutter / Kotlin",
-    kelas: "T3A",
-    tanggal: "15 September 2026",
-    jamMulai: "08.00 WIB",
-    jamSelesai: "10.30 WIB",
-    ruangan: "Ruang 207",
-    status: "ongoing",
-    jenisPerubahan: "Perubahan jadwal reguler",
-    alasanPerubahan: "Sesi berjalan normal sesuai kalender akademik.",
-  },
-  {
-    id: 11,
-    sesi: 11,
-    mataKuliah: "Local Storage & SQLite / Room Database Architecture",
-    kelas: "T3A",
-    tanggal: "22 September 2026",
-    jamMulai: "08.00 WIB",
-    jamSelesai: "10.30 WIB",
-    ruangan: "Ruang 305",
-    status: "upcoming",
-    jenisPerubahan: "Perubahan jadwal reguler",
-    alasanPerubahan: "Menyesuaikan dengan jadwal narasumber.",
-  },
-  {
-    id: 12,
-    sesi: 12,
-    mataKuliah: "Background Services & Firebase Cloud Messaging (FCM)",
-    kelas: "T3A",
-    tanggal: "29 September 2026",
-    jamMulai: "08.00 WIB",
-    jamSelesai: "10.30 WIB",
-    ruangan: "Ruang 101",
-    status: "upcoming",
-    jenisPerubahan: "Perubahan jadwal reguler",
-    alasanPerubahan: "Pemanfaatan Lab Cloud Computing.",
-  },
-  {
-    id: 13,
-    sesi: 13,
-    mataKuliah: "Kelas Pengganti - State Management Flutter",
-    kelas: "T3A",
-    tanggal: "02 Oktober 2026",
-    jamMulai: "13.00 WIB",
-    jamSelesai: "15.30 WIB",
-    ruangan: "Ruang 207",
-    status: "replacement",
-    jenisPerubahan: "Penjadwalan kelas pengganti",
-    alasanPerubahan: "Menggantikan sesi yang tertunda libur nasional.",
-  },
-  {
-    id: 14,
-    sesi: 14,
-    mataKuliah: "Persiapan Proyek Akhir & Review Desain UI/UX Native",
-    kelas: "T3A",
-    tanggal: "06 Oktober 2026",
-    jamMulai: "08.00 WIB",
-    jamSelesai: "10.30 WIB",
-    ruangan: "Ruang 305",
-    status: "upcoming",
-    jenisPerubahan: "Perubahan jadwal reguler",
-    alasanPerubahan: "Sesi persiapan evaluasi akhir semester.",
-  },
-];
+const HARI_ORDER = ["SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU", "MINGGU"];
+
+/** Nama hari + jam untuk tanggal yang dipilih dosen (jadwal disimpan per-hari, mingguan). */
+function hariFromDate(dateStr: string): string {
+  if (!dateStr) return "";
+  const [y, m, d] = dateStr.split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const idx = new Date(y, m - 1, d).getDay();
+  return HARI_ORDER[(idx + 6) % 7] ?? "";
+}
+
+/** "08:00" -> "08.00 WIB" untuk tampilan tabel. */
+function formatJam(jam?: string | null): string {
+  if (!jam) return "-";
+  return `${jam.replace(":", ".")} WIB`;
+}
+
+function nowJakarta(): { hari: string; jam: string } {
+  const shortDayToIndo: Record<string, string> = {
+    Mon: "SENIN",
+    Tue: "SELASA",
+    Wed: "RABU",
+    Thu: "KAMIS",
+    Fri: "JUMAT",
+    Sat: "SABTU",
+    Sun: "MINGGU",
+  };
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Jakarta",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return {
+    hari: shortDayToIndo[get("weekday")] ?? get("weekday").toUpperCase(),
+    jam: `${get("hour")}:${get("minute")}`,
+  };
+}
+
+/** Jadwal berulang mingguan: "ongoing" hanya bila hari & jam saat ini cocok. */
+function resolveStatus(hari: string, jamMulai: string, jamSelesai: string): JadwalItem["status"] {
+  if (!HARI_ORDER.includes(hari)) return "unscheduled";
+  const now = nowJakarta();
+  if (now.hari === hari && now.jam >= jamMulai && now.jam < jamSelesai) return "ongoing";
+  return "upcoming";
+}
+
+function toDateInputValue(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/** Tanggal terdekat (termasuk hari ini) untuk sebuah hari, dipakai saat modal dibuka. */
+function nextDateForHari(hari: string): string {
+  const today = new Date();
+  const idx = HARI_ORDER.indexOf(hari);
+  if (idx < 0) return toDateInputValue(today);
+  const diff = (idx - ((today.getDay() + 6) % 7) + 7) % 7;
+  return toDateInputValue(new Date(today.getFullYear(), today.getMonth(), today.getDate() + diff));
+}
+
+
+/** Kelas tanpa jadwal tetap ditampilkan, ditandai belum dijadwalkan. */
+function mapKelasToJadwal(classes: KelasItem[]): JadwalItem[] {
+  const items: JadwalItem[] = [];
+
+  classes.forEach((k) => {
+    const jadwals = k.jadwals || k.jadwal || [];
+    const totalMahasiswa = k.totalMahasiswa ?? k._count?.mahasiswas ?? 0;
+
+    if (jadwals.length === 0) {
+      items.push({
+        id: k.id,
+        sesi: 1,
+        mataKuliah: k.nama,
+        kelas: k.kode,
+        hari: "",
+        jamMulai: "",
+        jamSelesai: "",
+        ruangan: "",
+        status: "unscheduled",
+        kelasId: k.id,
+        jadwalId: null,
+        totalMahasiswa,
+      });
+      return;
+    }
+
+    jadwals.forEach((j, idx) => {
+      items.push({
+        id: j.id,
+        sesi: idx + 1,
+        mataKuliah: k.nama,
+        kelas: k.kode,
+        hari: j.hari,
+        jamMulai: j.jamMulai,
+        jamSelesai: j.jamSelesai,
+        ruangan: j.ruangan ?? "",
+        status: resolveStatus(j.hari, j.jamMulai, j.jamSelesai),
+        kelasId: k.id,
+        jadwalId: j.id,
+        totalMahasiswa,
+      });
+    });
+  });
+
+  return items.sort(
+    (a, b) =>
+      (HARI_ORDER.indexOf(a.hari) + 1 || 99) - (HARI_ORDER.indexOf(b.hari) + 1 || 99) ||
+      a.jamMulai.localeCompare(b.jamMulai)
+  );
+}
 
 export const ManajemenJadwal = () => {
   const navigate = useNavigate();
   const { dosen, logout } = useAuth();
 
   // Schedule data state
-  const [jadwalList, setJadwalList] = useState<JadwalItem[]>(initialJadwalList);
+  const [jadwalList, setJadwalList] = useState<JadwalItem[]>([]);
   const [rawClasses, setRawClasses] = useState<KelasItem[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
 
   // Filters & Views
   const [searchTerm, setSearchTerm] = useState("");
@@ -167,128 +215,33 @@ export const ManajemenJadwal = () => {
   const [isDragOver, setIsDragOver] = useState(false);
   const [sendActivationEmail, setSendActivationEmail] = useState(true);
 
-  // Fetch real data from backend
-  const fetchJadwal = async () => {
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3500);
+  }, []);
+
+  const fetchJadwal = useCallback(async () => {
     try {
       setIsLoading(true);
       const res = await kelasApi.getAll();
-      if (res.success && Array.isArray(res.data) && res.data.length > 0) {
+      if (res.success && Array.isArray(res.data)) {
         setRawClasses(res.data);
-        const mapped: JadwalItem[] = [];
-        let globalSesi = 1;
-
-        res.data.forEach((k) => {
-          const jadwals = k.jadwals || k.jadwal || [];
-          if (jadwals.length > 0) {
-            jadwals.forEach((j) => {
-              mapped.push({
-                id: j.id || `${k.id}-${globalSesi}`,
-                sesi: globalSesi++,
-                mataKuliah: k.nama,
-                kelas: k.kode,
-                tanggal: j.hari ? `${j.hari}` : "Reguler",
-                jamMulai: j.jamMulai ? `${j.jamMulai} WIB` : "08:00 WIB",
-                jamSelesai: j.jamSelesai ? `${j.jamSelesai} WIB` : "10:30 WIB",
-                ruangan: j.ruangan || "Lab / Ruang Kelas",
-                status: "upcoming",
-                jenisPerubahan: "Jadwal Semester Reguler",
-                alasanPerubahan: k.deskripsi || "Jadwal resmi terdaftar",
-                kelasId: k.id,
-                totalMahasiswa: k.totalMahasiswa || k._count?.mahasiswas || 0,
-              });
-            });
-          } else {
-            mapped.push({
-              id: k.id,
-              sesi: globalSesi++,
-              mataKuliah: k.nama,
-              kelas: k.kode,
-              tanggal: "Belum Diatur",
-              jamMulai: "-",
-              jamSelesai: "-",
-              ruangan: "Belum Ditentukan",
-              status: "upcoming",
-              jenisPerubahan: "Jadwal Belum Diatur",
-              alasanPerubahan: k.deskripsi || "Silakan tambahkan jadwal sesi",
-              kelasId: k.id,
-              totalMahasiswa: k.totalMahasiswa || k._count?.mahasiswas || 0,
-            });
-          }
-        });
-
-        if (mapped.length > 0) {
-          setJadwalList(mapped);
-        }
+        setJadwalList(mapKelasToJadwal(res.data));
+      } else {
+        showToast(res.message || "Gagal memuat jadwal dari server.");
       }
     } catch (err: unknown) {
-      console.error("Gagal memuat jadwal dari server:", err);
+      showToast(err instanceof Error ? err.message : "Gagal memuat jadwal dari server.");
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [showToast]);
 
   useEffect(() => {
-    let ignore = false;
-    const run = async () => {
-      try {
-        const res = await kelasApi.getAll();
-        if (!ignore && res.success && Array.isArray(res.data) && res.data.length > 0) {
-          setRawClasses(res.data);
-          const mapped: JadwalItem[] = [];
-          let globalSesi = 1;
-
-          res.data.forEach((k) => {
-            const jadwals = k.jadwals || k.jadwal || [];
-            if (jadwals.length > 0) {
-              jadwals.forEach((j) => {
-                mapped.push({
-                  id: j.id || `${k.id}-${globalSesi}`,
-                  sesi: globalSesi++,
-                  mataKuliah: k.nama,
-                  kelas: k.kode,
-                  tanggal: j.hari ? `${j.hari}` : "Reguler",
-                  jamMulai: j.jamMulai ? `${j.jamMulai} WIB` : "08:00 WIB",
-                  jamSelesai: j.jamSelesai ? `${j.jamSelesai} WIB` : "10:30 WIB",
-                  ruangan: j.ruangan || "Lab / Ruang Kelas",
-                  status: "upcoming",
-                  jenisPerubahan: "Jadwal Semester Reguler",
-                  alasanPerubahan: k.deskripsi || "Jadwal resmi terdaftar",
-                  kelasId: k.id,
-                  totalMahasiswa: k.totalMahasiswa || k._count?.mahasiswas || 0,
-                });
-              });
-            } else {
-              mapped.push({
-                id: k.id,
-                sesi: globalSesi++,
-                mataKuliah: k.nama,
-                kelas: k.kode,
-                tanggal: "Belum Diatur",
-                jamMulai: "-",
-                jamSelesai: "-",
-                ruangan: "Belum Ditentukan",
-                status: "upcoming",
-                jenisPerubahan: "Jadwal Belum Diatur",
-                alasanPerubahan: k.deskripsi || "Silakan tambahkan jadwal sesi",
-                kelasId: k.id,
-                totalMahasiswa: k.totalMahasiswa || k._count?.mahasiswas || 0,
-              });
-            }
-          });
-
-          if (mapped.length > 0) {
-            setJadwalList(mapped);
-          }
-        }
-      } catch (err: unknown) {
-        console.error("Gagal memuat jadwal dari server:", err);
-      }
-    };
-    run();
-    return () => {
-      ignore = true;
-    };
-  }, []);
+    // Dimuat sekali saat mount; state hanya berubah setelah await.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    fetchJadwal();
+  }, [fetchJadwal]);
 
   const handleDownloadTemplate = () => {
     const csvHeader = "kode_kelas,nama_kelas,hari,jam_mulai,jam_selesai,ruangan,nim,nama_mahasiswa,jurusan,email\n";
@@ -342,38 +295,24 @@ export const ManajemenJadwal = () => {
 
   // Edit form state
   const [editForm, setEditForm] = useState({
-    mataKuliah: "",
-    tanggal: "22 September 2026",
-    kelas: "T3A",
-    jamMulai: "08.00 WIB",
-    jamSelesai: "10.30 WIB",
-    ruangan: "Ruang 305",
-    jenisPerubahan: "Perubahan jadwal reguler",
-    alasanPerubahan: "Menyesuaikan dengan jadwal narasumber.",
+    tanggal: "",
+    jamMulai: "08:00",
+    jamSelesai: "10:30",
+    ruangan: "",
   });
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   // New Schedule form state
   const [newForm, setNewForm] = useState({
-    mataKuliah: "Mobile Programming Advanced & CI/CD",
-    kelas: "T3A",
-    tanggal: "2026-10-13",
-    jamMulai: "08.00 WIB",
-    jamSelesai: "10.30 WIB",
-    ruangan: "Ruang 207",
-    status: "upcoming" as JadwalItem["status"],
-    jenisPerubahan: "Perubahan jadwal reguler",
-    alasanPerubahan: "",
+    kelasId: "",
+    tanggal: "",
+    jamMulai: "08:00",
+    jamSelesai: "10:30",
+    ruangan: "",
   });
+  const [isSavingNew, setIsSavingNew] = useState(false);
 
-  const activeLocationJadwal =
-    jadwalList.find((j) => j.status === "ongoing") || jadwalList[0] || null;
-  const locationLabel = activeLocationJadwal
-    ? formatLocationLabel(
-        activeLocationJadwal.ruangan,
-        activeLocationJadwal.mataKuliah,
-        activeLocationJadwal.kelas
-      )
-    : null;
+  const locationLabel = getActiveLocationLabel(rawClasses);
 
   const navItems = [
     { icon: <Radio className="w-4 h-4" />, label: "Live Monitoring", active: false, path: "/" },
@@ -383,132 +322,149 @@ export const ManajemenJadwal = () => {
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
   ];
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
-  };
-
-
   const openEditModal = (item: JadwalItem) => {
     setEditingJadwal(item);
     setEditForm({
-      mataKuliah: item.mataKuliah,
-      tanggal: item.tanggal,
-      kelas: item.kelas,
-      jamMulai: item.jamMulai,
-      jamSelesai: item.jamSelesai,
+      tanggal: nextDateForHari(item.hari),
+      jamMulai: item.jamMulai || "08:00",
+      jamSelesai: item.jamSelesai || "10:30",
       ruangan: item.ruangan,
-      jenisPerubahan: item.jenisPerubahan || "Perubahan jadwal reguler",
-      alasanPerubahan: item.alasanPerubahan || "Menyesuaikan dengan jadwal narasumber.",
     });
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  // Backend belum punya PUT jadwal: perubahan = hapus jadwal lama lalu buat ulang.
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingJadwal) return;
+    if (!editingJadwal?.kelasId) return;
 
-    setJadwalList((prev) =>
-      prev.map((item) =>
-        item.id === editingJadwal.id
-          ? {
-              ...item,
-              tanggal: editForm.tanggal,
-              kelas: editForm.kelas,
-              jamMulai: editForm.jamMulai,
-              jamSelesai: editForm.jamSelesai,
-              ruangan: editForm.ruangan,
-              jenisPerubahan: editForm.jenisPerubahan,
-              alasanPerubahan: editForm.alasanPerubahan,
-            }
-          : item
-      )
-    );
+    const hari = hariFromDate(editForm.tanggal);
+    if (!hari) {
+      showToast("Pilih tanggal jadwal terlebih dahulu.");
+      return;
+    }
+    if (editForm.jamMulai >= editForm.jamSelesai) {
+      showToast("Jam selesai harus lebih besar dari jam mulai.");
+      return;
+    }
 
-    setEditingJadwal(null);
-    showToast(`Perubahan Sesi ${editingJadwal.sesi} berhasil disimpan & notifikasi terkirim!`);
+    setIsSavingEdit(true);
+    try {
+      // Simpan jadwal baru dulu; jadwal lama baru dihapus kalau penyimpanan berhasil
+      // supaya jadwal tidak hilang saat server menolak (bentrok dosen/ruangan).
+      const res = await kelasApi.addJadwal(editingJadwal.kelasId, {
+        hari,
+        jamMulai: editForm.jamMulai,
+        jamSelesai: editForm.jamSelesai,
+        ruangan: editForm.ruangan.trim() || undefined,
+      });
+
+      if (!res.success) {
+        showToast(res.message || "Gagal menyimpan jadwal.");
+        await fetchJadwal();
+        return;
+      }
+
+      if (editingJadwal.jadwalId) {
+        await kelasApi.deleteJadwal(editingJadwal.kelasId, editingJadwal.jadwalId);
+      }
+
+      setEditingJadwal(null);
+      await fetchJadwal();
+      showToast(`Jadwal ${hari} ${editForm.jamMulai}-${editForm.jamSelesai} berhasil disimpan.`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Gagal menyimpan jadwal.");
+      await fetchJadwal();
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   const handleCreateJadwal = async (e: React.FormEvent) => {
     e.preventDefault();
-    const nextSesi = Math.max(...jadwalList.map((j) => j.sesi), 0) + 1;
 
-    // Persist ke database server
-    const matchedClass = rawClasses.find(
-      (c) => c.kode === newForm.kelas || c.nama === newForm.mataKuliah
-    ) || rawClasses[0];
-
-    if (matchedClass) {
-      try {
-        const dayIndex = new Date(newForm.tanggal).getDay();
-        const validHariList = ["MINGGU", "SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU"];
-        const hari = validHariList[dayIndex] || "SENIN";
-
-        const startClean = newForm.jamMulai.replace(/[^\d:]/g, "").substring(0, 5) || "08:00";
-        const endClean = newForm.jamSelesai.replace(/[^\d:]/g, "").substring(0, 5) || "10:30";
-
-        const addRes = await kelasApi.addJadwal(matchedClass.id, {
-          hari,
-          jamMulai: startClean,
-          jamSelesai: endClean,
-          ruangan: newForm.ruangan,
-        });
-
-        if (!addRes.success && addRes.message) {
-          showToast(`Catatan: ${addRes.message}`);
-        } else {
-          showToast(
-            newForm.status === "replacement"
-              ? `Kelas Pengganti berhasil dijadwalkan di ${matchedClass.nama} (${hari}, ${startClean}-${endClean})!`
-              : `Jadwal baru berhasil disimpan ke server!`
-          );
-          await fetchJadwal();
-          setShowAddModal(false);
-          return;
-        }
-      } catch (err: unknown) {
-        console.warn("Gagal simpan jadwal ke server:", err);
-      }
+    if (!newForm.kelasId) {
+      showToast("Pilih kelas terlebih dahulu.");
+      return;
+    }
+    const hari = hariFromDate(newForm.tanggal);
+    if (!hari) {
+      showToast("Pilih tanggal jadwal terlebih dahulu.");
+      return;
+    }
+    if (newForm.jamMulai >= newForm.jamSelesai) {
+      showToast("Jam selesai harus lebih besar dari jam mulai.");
+      return;
     }
 
-    const newItem: JadwalItem = {
-      id: Date.now(),
-      sesi: nextSesi,
-      mataKuliah: newForm.mataKuliah,
-      kelas: newForm.kelas,
-      tanggal: newForm.tanggal,
-      jamMulai: newForm.jamMulai,
-      jamSelesai: newForm.jamSelesai,
-      ruangan: newForm.ruangan,
-      status: newForm.status,
-      jenisPerubahan: newForm.status === "replacement" ? "Penjadwalan kelas pengganti" : newForm.jenisPerubahan,
-      alasanPerubahan: newForm.alasanPerubahan || (newForm.status === "replacement" ? "Sesi kelas pengganti" : "Jadwal resmi terdaftar"),
-      kelasId: matchedClass?.id,
-    };
+    setIsSavingNew(true);
+    try {
+      const res = await kelasApi.addJadwal(newForm.kelasId, {
+        hari,
+        jamMulai: newForm.jamMulai,
+        jamSelesai: newForm.jamSelesai,
+        ruangan: newForm.ruangan.trim() || undefined,
+      });
 
-    setJadwalList((prev) => [...prev, newItem]);
-    setShowAddModal(false);
-    showToast(
-      newForm.status === "replacement"
-        ? `Kelas Pengganti Sesi ${nextSesi} (${newForm.mataKuliah}) berhasil dijadwalkan!`
-        : `Jadwal baru Sesi ${nextSesi} (${newForm.mataKuliah}) berhasil ditambahkan!`
-    );
+      if (!res.success) {
+        showToast(res.message || "Gagal menyimpan jadwal.");
+        return;
+      }
+
+      setShowAddModal(false);
+      await fetchJadwal();
+      showToast(`Jadwal ${hari} ${newForm.jamMulai}-${newForm.jamSelesai} berhasil ditambahkan.`);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Gagal menyimpan jadwal.");
+    } finally {
+      setIsSavingNew(false);
+    }
+  };
+
+  const handleDeleteJadwal = async (item: JadwalItem) => {
+    if (!item.kelasId || !item.jadwalId) return;
+    if (!window.confirm(`Hapus jadwal ${item.hari} ${item.jamMulai}-${item.jamSelesai} dari kelas ${item.kelas}?`)) {
+      return;
+    }
+    try {
+      const res = await kelasApi.deleteJadwal(item.kelasId, item.jadwalId);
+      if (!res.success) {
+        showToast(res.message || "Gagal menghapus jadwal.");
+        return;
+      }
+      await fetchJadwal();
+      showToast("Jadwal berhasil dihapus.");
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Gagal menghapus jadwal.");
+    }
+  };
+
+  const handleOpenAddModal = () => {
+    setNewForm({
+      kelasId: rawClasses[0]?.id ?? "",
+      tanggal: toDateInputValue(new Date()),
+      jamMulai: "08:00",
+      jamSelesai: "10:30",
+      ruangan: "",
+    });
+    setShowAddModal(true);
   };
 
   // Filtered jadwal list
   const filteredJadwal = jadwalList.filter((item) => {
+    const term = searchTerm.toLowerCase();
     const matchSearch =
-      item.mataKuliah.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.ruangan.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.kelas.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      String(item.sesi).includes(searchTerm);
+      item.mataKuliah.toLowerCase().includes(term) ||
+      item.ruangan.toLowerCase().includes(term) ||
+      item.kelas.toLowerCase().includes(term) ||
+      item.hari.toLowerCase().includes(term) ||
+      String(item.sesi).includes(term);
 
     const matchKelas = selectedKelas === "Semua Kelas" || item.kelas === selectedKelas;
-    
+
     let matchStatus = true;
     if (selectedStatus === "Sedang Berlangsung") matchStatus = item.status === "ongoing";
     else if (selectedStatus === "Akan Datang") matchStatus = item.status === "upcoming";
-    else if (selectedStatus === "Kelas Pengganti") matchStatus = item.status === "replacement";
-    else if (selectedStatus === "Selesai") matchStatus = item.status === "completed";
+    else if (selectedStatus === "Belum Dijadwalkan") matchStatus = item.status === "unscheduled";
 
     return matchSearch && matchKelas && matchStatus;
   });
@@ -526,25 +482,40 @@ export const ManajemenJadwal = () => {
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-sky-100 text-sky-700 border border-sky-200">
             <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
-            Akan Datang
+            Terjadwal
           </span>
         );
-      case "replacement":
+      case "unscheduled":
         return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-purple-100 text-purple-700 border border-purple-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />
-            Kelas Pengganti
-          </span>
-        );
-      case "completed":
-        return (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-200">
-            <span className="w-1.5 h-1.5 rounded-full bg-slate-400" />
-            Selesai
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-700 border border-amber-200">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+            Belum Dijadwalkan
           </span>
         );
     }
   };
+
+  const jadwalHariIni = (() => {
+    const now = nowJakarta();
+    const scheduled = jadwalList.filter((j) => j.status !== "unscheduled");
+    if (scheduled.length === 0) return null;
+
+    const todayIdx = HARI_ORDER.indexOf(now.hari);
+    const byDistance = scheduled
+      .map((j) => {
+        const idx = HARI_ORDER.indexOf(j.hari);
+        const dayGap = idx < 0 ? 99 : (idx - todayIdx + 7) % 7;
+        return { j, dayGap };
+      })
+      .filter(({ j, dayGap }) => dayGap !== 0 || j.jamSelesai > now.jam)
+      .sort(
+        (a, b) =>
+          a.dayGap - b.dayGap ||
+          a.j.jamMulai.localeCompare(b.j.jamMulai)
+      );
+
+    return byDistance[0]?.j ?? scheduled[0];
+  })();
 
   return (
     <div
@@ -593,9 +564,11 @@ export const ManajemenJadwal = () => {
           <AccountAvatar />
           <div className="min-w-0">
             <p className="text-slate-900 text-xs font-black leading-tight truncate">
-              {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
+              {dosen?.username ?? "-"}
             </p>
-            <p className="text-slate-500 text-[10px] font-bold truncate">NIP: 123456789098761</p>
+            <p className="text-slate-500 text-[10px] font-bold truncate">
+              {dosen?.email ?? "-"}
+            </p>
           </div>
         </div>
 
@@ -667,7 +640,7 @@ export const ManajemenJadwal = () => {
           <div>
             <h1 className="text-3xl font-black text-sky-950 tracking-tight">Manajemen Jadwal</h1>
             <p className="text-sky-900/85 text-sm font-medium mt-0.5">
-              Atur jadwal perkuliahan, sesi pengganti, dan kelola kelas terdaftar.
+              Atur hari, jam, dan ruangan tiap kelas. Perubahan langsung tersimpan ke server.
             </p>
           </div>
 
@@ -685,8 +658,9 @@ export const ManajemenJadwal = () => {
             </button>
 
             <button
-              onClick={() => setShowAddModal(true)}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold text-sm shadow-xs transition-all hover:shadow-sm active:scale-95"
+              onClick={handleOpenAddModal}
+              disabled={rawClasses.length === 0}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:bg-slate-400 disabled:cursor-not-allowed text-white font-bold text-sm shadow-xs transition-all hover:shadow-sm active:scale-95"
             >
               <Plus className="w-4 h-4" />
               <span>Jadwalkan Kelas</span>
@@ -718,11 +692,11 @@ export const ManajemenJadwal = () => {
             </div>
           </div>
 
-          {/* Card 2: Akan Datang */}
+          {/* Card 2: Terjadwal */}
           <div
             onClick={() => {
               setSelectedStatus("Akan Datang");
-              showToast("Filter jadwal sesi yang akan datang");
+              showToast("Filter jadwal yang sudah terjadwal");
             }}
             className="glass-panel glass-card-interactive rounded-2xl p-4 shadow-sm cursor-pointer flex flex-col justify-between group"
           >
@@ -731,9 +705,9 @@ export const ManajemenJadwal = () => {
                 <AlertCircle className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-sky-900/80 text-xs font-semibold">Sesi Akan Datang</p>
+                <p className="text-sky-900/80 text-xs font-semibold">Jadwal Terdaftar</p>
                 <p className="text-2xl font-black text-sky-950">
-                  {jadwalList.filter((j) => j.status === "upcoming").length}
+                  {jadwalList.filter((j) => j.status !== "unscheduled").length}
                 </p>
               </div>
             </div>
@@ -742,11 +716,11 @@ export const ManajemenJadwal = () => {
             </div>
           </div>
 
-          {/* Card 3: Kelas Pengganti */}
+          {/* Card 3: Belum Dijadwalkan */}
           <div
             onClick={() => {
-              setSelectedStatus("Kelas Pengganti");
-              showToast("Menampilkan kelas pengganti");
+              setSelectedStatus("Belum Dijadwalkan");
+              showToast("Menampilkan kelas yang belum punya jadwal");
             }}
             className="glass-panel glass-card-interactive rounded-2xl p-4 shadow-sm cursor-pointer flex flex-col justify-between group"
           >
@@ -755,9 +729,9 @@ export const ManajemenJadwal = () => {
                 <RefreshCw className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-sky-900/80 text-xs font-semibold">Kelas Pengganti</p>
+                <p className="text-sky-900/80 text-xs font-semibold">Belum Dijadwalkan</p>
                 <p className="text-2xl font-black text-sky-950">
-                  {jadwalList.filter((j) => j.status === "replacement").length}
+                  {jadwalList.filter((j) => j.status === "unscheduled").length}
                 </p>
               </div>
             </div>
@@ -769,7 +743,7 @@ export const ManajemenJadwal = () => {
           {/* Card 4: Total Kelas Unik */}
           <div
             onClick={() => {
-              showToast(`Total ${new Set(jadwalList.map((j) => j.kelas)).size} kelas aktif terdaftar`);
+              showToast(`Total ${rawClasses.length} kelas terdaftar`);
             }}
             className="glass-panel glass-card-interactive rounded-2xl p-4 shadow-sm cursor-pointer flex flex-col justify-between group"
           >
@@ -779,9 +753,7 @@ export const ManajemenJadwal = () => {
               </div>
               <div>
                 <p className="text-sky-900/80 text-xs font-semibold">Kelas Terdaftar</p>
-                <p className="text-2xl font-black text-sky-950">
-                  {new Set(jadwalList.map((j) => j.kelas)).size}
-                </p>
+                <p className="text-2xl font-black text-sky-950">{rawClasses.length}</p>
               </div>
             </div>
             <div className="flex justify-end mt-2">
@@ -841,9 +813,8 @@ export const ManajemenJadwal = () => {
               >
                 <option value="Semua Status">Semua Status</option>
                 <option value="Sedang Berlangsung">Sedang Berlangsung</option>
-                <option value="Akan Datang">Akan Datang</option>
-                <option value="Kelas Pengganti">Kelas Pengganti</option>
-                <option value="Selesai">Selesai</option>
+                <option value="Akan Datang">Terjadwal</option>
+                <option value="Belum Dijadwalkan">Belum Dijadwalkan</option>
               </select>
               <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-sky-900/70 pointer-events-none" />
             </div>
@@ -885,14 +856,24 @@ export const ManajemenJadwal = () => {
         ) : viewMode === "daftar" ? (
           <div className="glass-panel rounded-3xl overflow-hidden flex flex-col shadow-lg">
             {/* Table Header Section */}
-            <div className="px-5 py-4 border-b border-sky-200/40 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-sky-200/40 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-sky-950">
                 <CalendarIcon className="w-4 h-4 text-sky-900" />
                 <h3 className="font-extrabold text-sm tracking-tight">Daftar Jadwal Perkuliahan</h3>
               </div>
-              <span className="text-xs text-sky-900/75 font-semibold">
-                Menampilkan {filteredJadwal.length} sesi perkuliahan
-              </span>
+              <div className="flex items-center gap-3 flex-wrap">
+                <span className="text-xs text-sky-900/75 font-semibold">
+                  Menampilkan {filteredJadwal.length} sesi perkuliahan
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate("/kelas")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700 text-white font-bold text-xs shadow-xs transition-all active:scale-95"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Tambah Kelas</span>
+                </button>
+              </div>
             </div>
 
             {/* Responsive Table */}
@@ -902,16 +883,19 @@ export const ManajemenJadwal = () => {
                   <tr className="border-b border-sky-200/40 text-sky-900/70 uppercase font-black text-[10px] tracking-wider bg-white/20">
                     <th className="py-3 px-5 w-16">Sesi</th>
                     <th className="py-3 px-5">Mata Kuliah</th>
+                    <th className="py-3 px-5">Jadwal</th>
                     <th className="py-3 px-5">Ruangan</th>
                     <th className="py-3 px-5">Status</th>
-                    <th className="py-3 px-5 text-right w-24">Aksi</th>
+                    <th className="py-3 px-5 text-right w-32">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-sky-200/30">
                   {filteredJadwal.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-8 text-center text-sky-900/70 font-medium">
-                        Tidak ada jadwal perkuliahan yang sesuai dengan filter pencarian.
+                      <td colSpan={6} className="py-8 text-center text-sky-900/70 font-medium">
+                        {rawClasses.length === 0
+                          ? "Belum ada kelas. Buat kelas lebih dulu di halaman Manajemen Kelas."
+                          : "Tidak ada jadwal yang sesuai dengan filter pencarian."}
                       </td>
                     </tr>
                   ) : (
@@ -929,13 +913,27 @@ export const ManajemenJadwal = () => {
                         <td className="py-3.5 px-5">
                           <p className="font-bold text-sky-950 text-xs">{item.mataKuliah}</p>
                           <p className="text-[11px] text-sky-900/70 mt-0.5 font-medium">
-                            {item.tanggal} • {item.jamMulai} - {item.jamSelesai} ({item.kelas})
+                            Kelas {item.kelas} • {item.totalMahasiswa ?? 0} mahasiswa
                           </p>
+                        </td>
+
+                        {/* Jadwal */}
+                        <td className="py-3.5 px-5 font-semibold text-sky-900">
+                          {item.hari ? (
+                            <>
+                              <p className="font-bold">{item.hari}</p>
+                              <p className="text-[11px] text-sky-900/70 font-medium">
+                                {formatJam(item.jamMulai)} - {formatJam(item.jamSelesai)}
+                              </p>
+                            </>
+                          ) : (
+                            <span className="text-amber-700 font-semibold">Belum diatur</span>
+                          )}
                         </td>
 
                         {/* Ruangan */}
                         <td className="py-3.5 px-5 font-semibold text-sky-900">
-                          {item.ruangan}
+                          {item.ruangan || "-"}
                         </td>
 
                         {/* Status */}
@@ -944,14 +942,24 @@ export const ManajemenJadwal = () => {
                         </td>
 
                         {/* Aksi */}
-                        <td className="py-3.5 px-5 text-right">
+                        <td className="py-3.5 px-5 text-right whitespace-nowrap">
                           <button
                             onClick={() => openEditModal(item)}
+                            title={item.jadwalId ? "Ubah jadwal" : "Tambah jadwal kelas ini"}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/70 hover:bg-white text-sky-900 border border-sky-300/80 font-bold text-xs shadow-2xs hover:shadow-xs transition-all active:scale-95"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-sky-700" />
-                            <span>Ubah</span>
+                            <span>{item.jadwalId ? "Ubah" : "Atur"}</span>
                           </button>
+                          {item.jadwalId && (
+                            <button
+                              onClick={() => handleDeleteJadwal(item)}
+                              title="Hapus jadwal"
+                              className="ml-1.5 inline-flex items-center p-1.5 rounded-xl bg-white/70 hover:bg-red-50 text-red-600 border border-red-200 font-bold shadow-2xs transition-all active:scale-95"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -966,9 +974,11 @@ export const ManajemenJadwal = () => {
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-extrabold text-sm text-sky-950 flex items-center gap-2">
                 <CalendarDays className="w-4 h-4 text-sky-900" />
-                Kalender Perkuliahan (September - Oktober 2026)
+                Jadwal Mingguan Semua Kelas
               </h3>
-              <span className="text-xs font-semibold text-sky-900/80">Semester Ganjil 2026/2027</span>
+              <span className="text-xs font-semibold text-sky-900/80">
+                {filteredJadwal.length} jadwal
+              </span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -981,7 +991,7 @@ export const ManajemenJadwal = () => {
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
                       <span className="px-2 py-0.5 rounded-md bg-sky-500 text-white font-extrabold text-[10px]">
-                        SESI {item.sesi}
+                        {item.kelas} • {item.hari || "BELUM DIATUR"}
                       </span>
                       {getStatusBadge(item.status)}
                     </div>
@@ -993,11 +1003,15 @@ export const ManajemenJadwal = () => {
                   <div className="text-[11px] text-sky-900/80 space-y-1 border-t border-sky-100 pt-2 font-medium">
                     <p className="flex items-center gap-1.5">
                       <Clock className="w-3 h-3 text-sky-700 shrink-0" />
-                      <span>{item.tanggal} ({item.jamMulai} - {item.jamSelesai})</span>
+                      <span>
+                        {item.hari
+                          ? `${formatJam(item.jamMulai)} - ${formatJam(item.jamSelesai)}`
+                          : "Belum ada jam"}
+                      </span>
                     </p>
                     <p className="flex items-center gap-1.5">
                       <MapPin className="w-3 h-3 text-sky-700 shrink-0" />
-                      <span>{item.ruangan} • {item.kelas}</span>
+                      <span>{item.ruangan || "Ruangan belum diisi"}</span>
                     </p>
                   </div>
                 </div>
@@ -1012,48 +1026,49 @@ export const ManajemenJadwal = () => {
           <div className="lg:col-span-7 flex flex-col gap-2">
             <div className="flex items-center gap-2 text-sky-950 font-bold text-xs tracking-tight">
               <CalendarIcon className="w-3.5 h-3.5 text-sky-900" />
-              <span>Sesi Perkuliahan Mendatang</span>
+              <span>Jadwal Terdekat</span>
             </div>
 
             <div className="glass-panel rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                {/* Big dark session badge */}
-                <div className="w-14 h-14 rounded-2xl bg-sky-500 text-white font-black flex flex-col items-center justify-center shrink-0 shadow-sm">
-                  <span className="text-[10px] tracking-widest text-sky-100">SESI</span>
-                  <span className="text-xl leading-none">11</span>
-                </div>
+              {jadwalHariIni ? (
+                <>
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-14 h-14 rounded-2xl bg-sky-500 text-white font-black flex flex-col items-center justify-center shrink-0 shadow-sm">
+                      <span className="text-[10px] tracking-widest text-sky-100">SESI</span>
+                      <span className="text-xl leading-none">{jadwalHariIni.sesi}</span>
+                    </div>
 
-                {/* Details */}
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-200/80 text-sky-950">
-                      Mendatang (7 Hari Lagi)
-                    </span>
-                    <span className="text-[11px] font-semibold text-sky-900/80">
-                      Senin, 22 September 2026
-                    </span>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {getStatusBadge(jadwalHariIni.status)}
+                        <span className="text-[11px] font-semibold text-sky-900/80">
+                          {jadwalHariIni.hari} • {formatJam(jadwalHariIni.jamMulai)} - {formatJam(jadwalHariIni.jamSelesai)}
+                        </span>
+                      </div>
+
+                      <h4 className="font-extrabold text-sky-950 text-xs sm:text-sm mt-1">
+                        {jadwalHariIni.mataKuliah}
+                      </h4>
+
+                      <p className="text-[11px] text-sky-900/70 font-medium mt-0.5">
+                        Kelas {jadwalHariIni.kelas}
+                        {jadwalHariIni.ruangan ? ` • ${jadwalHariIni.ruangan}` : ""}
+                      </p>
+                    </div>
                   </div>
 
-                  <h4 className="font-extrabold text-sky-950 text-xs sm:text-sm mt-1">
-                    Local Storage & SQLite / Room Database Architecture
-                  </h4>
-
-                  <p className="text-[11px] text-sky-900/70 font-medium mt-0.5">
-                    Gedung Fakultas Ilmu Komputer Universitas Brawijaya
-                  </p>
-                </div>
-              </div>
-
-              {/* Action Button */}
-              <button
-                onClick={() => {
-                  const s11 = jadwalList.find((j) => j.sesi === 11) || initialJadwalList[1];
-                  setShowDetailModal(s11);
-                }}
-                className="self-end sm:self-center px-4 py-2 rounded-xl bg-white/75 hover:bg-white text-sky-950 border border-sky-300/80 font-bold text-xs shadow-2xs hover:shadow-xs transition-all active:scale-95 shrink-0"
-              >
-                Lihat Detail
-              </button>
+                  <button
+                    onClick={() => setShowDetailModal(jadwalHariIni)}
+                    className="self-end sm:self-center px-4 py-2 rounded-xl bg-white/75 hover:bg-white text-sky-950 border border-sky-300/80 font-bold text-xs shadow-2xs hover:shadow-xs transition-all active:scale-95 shrink-0"
+                  >
+                    Lihat Detail
+                  </button>
+                </>
+              ) : (
+                <p className="text-xs font-semibold text-sky-900/70">
+                  Belum ada jadwal. Tekan "Jadwalkan Kelas" untuk menambahkan.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1073,7 +1088,9 @@ export const ManajemenJadwal = () => {
 
               <div className="flex items-center justify-between border-t border-amber-300/60 pt-2 text-[11px]">
                 <span className="font-bold text-amber-900">
-                  Batas Sesi 10 : <span className="font-medium">Besok, 10:30 WIB</span>
+                  {jadwalHariIni
+                    ? `Jadwal terdekat: ${jadwalHariIni.hari}, ${jadwalHariIni.jamSelesai}`
+                    : "Belum ada sesi terjadwal"}
                 </span>
                 <button
                   onClick={() => setShowBapGuideModal(true)}
@@ -1109,19 +1126,16 @@ export const ManajemenJadwal = () => {
                   </div>
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm leading-tight">
-                      Ubah Jadwal Perkuliahan
+                      {editingJadwal.jadwalId ? "Ubah Jadwal Perkuliahan" : "Atur Jadwal Perkuliahan"}
                     </h3>
                     <p className="text-[11px] text-slate-500 font-medium">
-                      Sesi {editingJadwal.sesi} - Kelas {editForm.kelas}
+                      Kelas {editingJadwal.kelas} - {editingJadwal.mataKuliah}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-600 border border-sky-100">
-                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
-                    Akan Datang
-                  </span>
+                  {getStatusBadge(editingJadwal.status)}
                   <button
                     onClick={() => setEditingJadwal(null)}
                     className="w-7 h-7 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center transition-colors"
@@ -1134,158 +1148,92 @@ export const ManajemenJadwal = () => {
               {/* Modal Form */}
               <form onSubmit={handleSaveEdit} className="flex-1 flex flex-col min-h-0">
                 <div className="p-6 overflow-y-auto space-y-3.5 text-xs">
-                  {/* Mata Kuliah (Disabled) */}
+                  {/* Tanggal & Hari */}
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Mata Kuliah</label>
-                    <div className="bg-sky-50/70 border border-sky-100 rounded-xl px-3.5 py-2.5 text-slate-800 font-semibold text-xs">
-                      {editForm.mataKuliah}
+                    <label htmlFor="edit-tanggal" className="block text-slate-700 font-semibold mb-1">
+                      Tanggal
+                    </label>
+                    <div className="relative">
+                      <CalendarIcon className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                      <input
+                        id="edit-tanggal"
+                        type="date"
+                        required
+                        value={editForm.tanggal}
+                        onChange={(e) => setEditForm({ ...editForm, tanggal: e.target.value })}
+                        className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
+                      />
                     </div>
-                    <p className="text-[10px] text-slate-400 mt-1">Terisi otomatis dan tidak dapat diubah.</p>
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      {hariFromDate(editForm.tanggal)
+                        ? `Jadwal berlaku setiap hari ${hariFromDate(editForm.tanggal)}.`
+                        : "Pilih tanggal untuk menentukan hari jadwal."}
+                    </p>
                   </div>
 
-                  {/* Tanggal & Kelas (2 Columns) */}
+                  {/* Jam Mulai & Jam Selesai */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-slate-700 font-semibold mb-1">Tanggal</label>
-                      <div className="relative">
-                        <CalendarIcon className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                        <input
-                          type="text"
-                          value={editForm.tanggal}
-                          onChange={(e) => setEditForm({ ...editForm, tanggal: e.target.value })}
-                          className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                        />
-                        <CalendarIcon className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-slate-700 font-semibold mb-1">Kelas</label>
-                      <div className="relative">
-                        <Users className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                        <select
-                          value={editForm.kelas}
-                          onChange={(e) => setEditForm({ ...editForm, kelas: e.target.value })}
-                          className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs appearance-none focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
-                        >
-                          <option value="T3A">T3A</option>
-                          <option value="T3B">T3B</option>
-                          <option value="T3C">T3C</option>
-                        </select>
-                        <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Jam Mulai & Jam Selesai (2 Columns) */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-slate-700 font-semibold mb-1">Jam Mulai</label>
+                      <label htmlFor="edit-jam-mulai" className="block text-slate-700 font-semibold mb-1">
+                        Jam Mulai
+                      </label>
                       <div className="relative">
                         <Clock className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                        <select
+                        <input
+                          id="edit-jam-mulai"
+                          type="time"
+                          required
                           value={editForm.jamMulai}
                           onChange={(e) => setEditForm({ ...editForm, jamMulai: e.target.value })}
-                          className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs appearance-none focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
-                        >
-                          <option value="07.00 WIB">07.00 WIB</option>
-                          <option value="08.00 WIB">08.00 WIB</option>
-                          <option value="09.00 WIB">09.00 WIB</option>
-                          <option value="10.00 WIB">10.00 WIB</option>
-                          <option value="13.00 WIB">13.00 WIB</option>
-                        </select>
-                        <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                          className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
+                        />
                       </div>
                     </div>
 
                     <div>
-                      <label className="block text-slate-700 font-semibold mb-1">Jam Selesai</label>
+                      <label htmlFor="edit-jam-selesai" className="block text-slate-700 font-semibold mb-1">
+                        Jam Selesai
+                      </label>
                       <div className="relative">
                         <Clock className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                        <select
+                        <input
+                          id="edit-jam-selesai"
+                          type="time"
+                          required
                           value={editForm.jamSelesai}
                           onChange={(e) => setEditForm({ ...editForm, jamSelesai: e.target.value })}
-                          className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs appearance-none focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
-                        >
-                          <option value="09.30 WIB">09.30 WIB</option>
-                          <option value="10.30 WIB">10.30 WIB</option>
-                          <option value="11.30 WIB">11.30 WIB</option>
-                          <option value="12.30 WIB">12.30 WIB</option>
-                          <option value="15.30 WIB">15.30 WIB</option>
-                        </select>
-                        <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                          className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
+                        />
                       </div>
                     </div>
                   </div>
 
                   {/* Ruangan */}
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Ruangan</label>
+                    <label htmlFor="edit-ruangan" className="block text-slate-700 font-semibold mb-1">
+                      Ruangan
+                    </label>
                     <div className="relative">
                       <MapPin className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <select
+                      <input
+                        id="edit-ruangan"
+                        type="text"
                         value={editForm.ruangan}
                         onChange={(e) => setEditForm({ ...editForm, ruangan: e.target.value })}
-                        className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs appearance-none focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
-                      >
-                        <option value="Ruang 305">Ruang 305</option>
-                        <option value="Ruang 207">Ruang 207</option>
-                        <option value="Ruang 101">Ruang 101</option>
-                        <option value="Lab Komputer 1">Lab Komputer 1</option>
-                        <option value="Lab Komputer 2">Lab Komputer 2</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                        placeholder="Contoh: Ruang 305 / Lab Komputer 1"
+                        className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
+                      />
                     </div>
                   </div>
 
-                  {/* Jenis Perubahan */}
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Jenis Perubahan</label>
-                    <div className="relative">
-                      <FileText className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                      <select
-                        value={editForm.jenisPerubahan}
-                        onChange={(e) => setEditForm({ ...editForm, jenisPerubahan: e.target.value })}
-                        className="w-full pl-8 pr-8 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs appearance-none focus:ring-2 focus:ring-sky-500 outline-none cursor-pointer"
-                      >
-                        <option value="Perubahan jadwal reguler">Perubahan jadwal reguler</option>
-                        <option value="Penjadwalan kelas pengganti">Penjadwalan kelas pengganti</option>
-                        <option value="Pindah ruangan / lab">Pindah ruangan / lab</option>
-                        <option value="Sesi kuliah umum / dosen tamu">Sesi kuliah umum / dosen tamu</option>
-                      </select>
-                      <ChevronDown className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                    </div>
-                  </div>
-
-                  {/* Alasan Perubahan */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-slate-700 font-semibold">Alasan Perubahan</label>
-                      <span className="text-[10px] text-slate-400">
-                        {editForm.alasanPerubahan.length}/200
-                      </span>
-                    </div>
-                    <textarea
-                      rows={2}
-                      maxLength={200}
-                      value={editForm.alasanPerubahan}
-                      onChange={(e) => setEditForm({ ...editForm, alasanPerubahan: e.target.value })}
-                      placeholder="Tuliskan alasan perubahan jadwal..."
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none resize-none"
-                    />
-                  </div>
-
-                  {/* Notifikasi Mahasiswa Alert Box */}
                   <div className="bg-sky-50/80 border border-sky-100 rounded-2xl p-3 flex items-start gap-3">
                     <div className="w-7 h-7 rounded-lg bg-sky-100 text-sky-600 flex items-center justify-center shrink-0 mt-0.5">
                       <Bell className="w-3.5 h-3.5" />
                     </div>
-                    <div>
-                      <h5 className="font-bold text-sky-950 text-xs">Notifikasi Mahasiswa</h5>
-                      <p className="text-[11px] text-sky-800/80 mt-0.5 leading-relaxed">
-                        Mahasiswa kelas {editForm.kelas} akan menerima informasi jadwal terbaru setelah perubahan disimpan.
-                      </p>
-                    </div>
+                    <p className="text-[11px] text-sky-800/80 leading-relaxed">
+                      Jadwal bersifat mingguan (hari + jam), bukan satu tanggal. Sistem menolak jadwal yang bentrok
+                      dengan kelas lain milik Anda atau ruangan yang sudah dipakai.
+                    </p>
                   </div>
                 </div>
 
@@ -1300,10 +1248,11 @@ export const ManajemenJadwal = () => {
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 active:scale-95"
+                    disabled={isSavingEdit}
+                    className="px-5 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:bg-slate-300 text-white font-bold text-xs shadow-sm transition-all flex items-center gap-1.5 active:scale-95"
                   >
-                    <Save className="w-3.5 h-3.5" />
-                    <span>Simpan Perubahan</span>
+                    {isSavingEdit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>{isSavingEdit ? "Menyimpan..." : "Simpan Perubahan"}</span>
                   </button>
                 </div>
               </form>
@@ -1331,7 +1280,7 @@ export const ManajemenJadwal = () => {
                   </div>
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm">Jadwalkan Sesi Perkuliahan Baru</h3>
-                    <p className="text-[11px] text-slate-500 font-medium">Tambah kelas reguler atau sesi pengganti</p>
+                    <p className="text-[11px] text-slate-500 font-medium">Pilih kelas, lalu tentukan hari, jam, dan ruangan.</p>
                   </div>
                 </div>
                 <button
@@ -1344,109 +1293,81 @@ export const ManajemenJadwal = () => {
 
               <form onSubmit={handleCreateJadwal} className="p-6 overflow-y-auto space-y-4 text-xs">
                 <div>
-                  <label className="block text-slate-700 font-semibold mb-1">Mata Kuliah</label>
-                  <input
-                    type="text"
+                  <label htmlFor="new-kelas" className="block text-slate-700 font-semibold mb-1">Kelas</label>
+                  <select
+                    id="new-kelas"
                     required
-                    value={newForm.mataKuliah}
-                    onChange={(e) => setNewForm({ ...newForm, mataKuliah: e.target.value })}
+                    value={newForm.kelasId}
+                    onChange={(e) => setNewForm({ ...newForm, kelasId: e.target.value })}
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                    placeholder="Contoh: Pemrograman Mobile Lanjutan"
+                  >
+                    {rawClasses.length === 0 && <option value="">Belum ada kelas</option>}
+                    {rawClasses.map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.kode} - {k.nama}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="new-tanggal" className="block text-slate-700 font-semibold mb-1">Tanggal</label>
+                  <input
+                    id="new-tanggal"
+                    type="date"
+                    required
+                    value={newForm.tanggal}
+                    onChange={(e) => setNewForm({ ...newForm, tanggal: e.target.value })}
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
                   />
+                  <p className="text-[10px] text-slate-400 mt-1">
+                    {hariFromDate(newForm.tanggal)
+                      ? `Jadwal tersimpan sebagai hari ${hariFromDate(newForm.tanggal)}, berulang tiap minggu.`
+                      : "Pilih tanggal dari kalender."}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Tanggal</label>
+                    <label htmlFor="new-jam-mulai" className="block text-slate-700 font-semibold mb-1">Jam Mulai</label>
                     <input
-                      type="date"
+                      id="new-jam-mulai"
+                      type="time"
                       required
-                      value={newForm.tanggal}
-                      onChange={(e) => setNewForm({ ...newForm, tanggal: e.target.value })}
+                      value={newForm.jamMulai}
+                      onChange={(e) => setNewForm({ ...newForm, jamMulai: e.target.value })}
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
                     />
                   </div>
 
                   <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Kelas</label>
-                    <select
-                      value={newForm.kelas}
-                      onChange={(e) => setNewForm({ ...newForm, kelas: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                    >
-                      <option value="T3A">T3A</option>
-                      <option value="T3B">T3B</option>
-                      <option value="T3C">T3C</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Jam Mulai</label>
-                    <select
-                      value={newForm.jamMulai}
-                      onChange={(e) => setNewForm({ ...newForm, jamMulai: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                    >
-                      <option value="08.00 WIB">08.00 WIB</option>
-                      <option value="10.00 WIB">10.00 WIB</option>
-                      <option value="13.00 WIB">13.00 WIB</option>
-                      <option value="15.30 WIB">15.30 WIB</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Jam Selesai</label>
-                    <select
+                    <label htmlFor="new-jam-selesai" className="block text-slate-700 font-semibold mb-1">Jam Selesai</label>
+                    <input
+                      id="new-jam-selesai"
+                      type="time"
+                      required
                       value={newForm.jamSelesai}
                       onChange={(e) => setNewForm({ ...newForm, jamSelesai: e.target.value })}
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                    >
-                      <option value="10.30 WIB">10.30 WIB</option>
-                      <option value="12.00 WIB">12.00 WIB</option>
-                      <option value="15.30 WIB">15.30 WIB</option>
-                      <option value="18.00 WIB">18.00 WIB</option>
-                    </select>
+                    />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Ruangan</label>
-                    <select
-                      value={newForm.ruangan}
-                      onChange={(e) => setNewForm({ ...newForm, ruangan: e.target.value })}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                    >
-                      <option value="Ruang 207">Ruang 207</option>
-                      <option value="Ruang 305">Ruang 305</option>
-                      <option value="Ruang 101">Ruang 101</option>
-                      <option value="Lab Komputer 1">Lab Komputer 1</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-slate-700 font-semibold mb-1">Tipe Jadwal</label>
-                    <select
-                      value={newForm.status}
-                      onChange={(e) => setNewForm({ ...newForm, status: e.target.value as JadwalItem["status"] })}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
-                    >
-                      <option value="upcoming">Jadwal Reguler</option>
-                      <option value="replacement">Kelas Pengganti</option>
-                    </select>
-                  </div>
+                <div>
+                  <label htmlFor="new-ruangan" className="block text-slate-700 font-semibold mb-1">Ruangan</label>
+                  <input
+                    id="new-ruangan"
+                    type="text"
+                    value={newForm.ruangan}
+                    onChange={(e) => setNewForm({ ...newForm, ruangan: e.target.value })}
+                    placeholder="Contoh: Ruang 207 / Lab Komputer 1"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-medium text-slate-800 text-xs focus:ring-2 focus:ring-sky-500 outline-none"
+                  />
                 </div>
 
-                {newForm.ruangan === "Ruang 207" && newForm.jamMulai === "08.00 WIB" && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5 text-amber-900">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                    <p className="text-[11px] leading-relaxed">
-                      <strong>Peringatan Jadwal:</strong> Ruang 207 pada jam 08.00 WIB memiliki penggunaan reguler oleh dosen lain. Pastikan telah berkoordinasi dengan BAAK.
-                    </p>
-                  </div>
-                )}
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Sistem menolak jadwal yang bentrok dengan jam mengajar Anda atau ruangan yang sudah dipakai kelas lain.
+                </p>
 
                 <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
                   <button
@@ -1458,10 +1379,11 @@ export const ManajemenJadwal = () => {
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
+                    disabled={isSavingNew || rawClasses.length === 0}
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Jadwalkan Kelas</span>
+                    {isSavingNew ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                    <span>{isSavingNew ? "Menyimpan..." : "Jadwalkan Kelas"}</span>
                   </button>
                 </div>
               </form>
@@ -1485,7 +1407,7 @@ export const ManajemenJadwal = () => {
               <div className="flex items-center justify-between pb-3 border-b border-white/60">
                 <div className="flex items-center gap-2">
                   <span className="px-2.5 py-0.5 rounded-md bg-sky-500 text-white font-extrabold text-xs">
-                    SESI {showDetailModal.sesi}
+                    {showDetailModal.hari || "BELUM DIATUR"}
                   </span>
                   <span className="font-bold text-slate-800 text-sm">{showDetailModal.kelas}</span>
                 </div>
@@ -1506,29 +1428,24 @@ export const ManajemenJadwal = () => {
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-100">
                   <div>
                     <p className="text-slate-400 text-[10px] uppercase">Waktu</p>
-                    <p className="font-bold text-slate-800 mt-0.5">{showDetailModal.tanggal}</p>
-                    <p className="text-[11px] text-slate-600">{showDetailModal.jamMulai} - {showDetailModal.jamSelesai}</p>
+                    <p className="font-bold text-slate-800 mt-0.5">{showDetailModal.hari || "-"}</p>
+                    <p className="text-[11px] text-slate-600">
+                      {formatJam(showDetailModal.jamMulai)} - {formatJam(showDetailModal.jamSelesai)}
+                    </p>
                   </div>
                   <div>
-                    <p className="text-slate-400 text-[10px] uppercase">Lokasi</p>
-                    <p className="font-bold text-slate-800 mt-0.5">{showDetailModal.ruangan}</p>
-                    <p className="text-[11px] text-slate-600">Gedung B FILKOM UB</p>
+                    <p className="text-slate-400 text-[10px] uppercase">Ruangan</p>
+                    <p className="font-bold text-slate-800 mt-0.5">{showDetailModal.ruangan || "-"}</p>
+                    <p className="text-[11px] text-slate-600">
+                      {showDetailModal.totalMahasiswa ?? 0} mahasiswa terdaftar
+                    </p>
                   </div>
                 </div>
 
                 <div>
-                  <p className="text-slate-400 font-semibold text-[10px] uppercase">Status Kehadiran</p>
+                  <p className="text-slate-400 font-semibold text-[10px] uppercase">Status Jadwal</p>
                   <div className="mt-1">{getStatusBadge(showDetailModal.status)}</div>
                 </div>
-
-                {showDetailModal.alasanPerubahan && (
-                  <div>
-                    <p className="text-slate-400 font-semibold text-[10px] uppercase">Catatan Perkuliahan</p>
-                    <p className="text-slate-600 mt-0.5 bg-sky-50/60 p-2.5 rounded-lg border border-sky-100 text-[11px]">
-                      {showDetailModal.alasanPerubahan}
-                    </p>
-                  </div>
-                )}
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
@@ -1884,10 +1801,12 @@ export const ManajemenJadwal = () => {
 
               <div className="py-4 space-y-2.5 text-xs text-slate-600 leading-relaxed">
                 <p>
-                  Halaman <strong>Manajemen Jadwal</strong> digunakan untuk mengatur seluruh sesi perkuliahan semester berjalan, mengubah tanggal/waktu/ruangan, serta menambahkan sesi pengganti.
+                  Halaman <strong>Manajemen Jadwal</strong> menampilkan seluruh jadwal mingguan dari semua kelas Anda.
+                  Ubah hari, jam, atau ruangan lewat tombol Ubah; tambahkan jadwal baru lewat tombol Jadwalkan Kelas.
                 </p>
                 <p>
-                  Mahasiswa kelas yang bersangkutan akan menerima notifikasi otomatis pada aplikasi SATPAMO Mobile saat perubahan jadwal disimpan.
+                  Jadwal disimpan per hari (bukan satu tanggal) dan backend menolak jadwal yang bentrok dengan jam
+                  mengajar Anda atau ruangan yang sudah dipakai kelas lain.
                 </p>
               </div>
 

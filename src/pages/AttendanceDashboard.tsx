@@ -39,12 +39,11 @@ import {
   type AttendanceStats,
   type ClassAttendanceStudent,
   type KelasItem,
-  type JadwalItem,
 } from "../lib/api";
 import { DynamicQrDisplay } from "../components/DynamicQrDisplay";
 import { TopHeaderBar } from "../components/TopHeaderBar";
 import { AccountAvatar } from "../components/AccountAvatar";
-import { formatLocationLabel, getInitials } from "../lib/formatters";
+import { findActiveSessionToday, getActiveLocationLabel, getInitials } from "../lib/formatters";
 
 function safeClipboardCopy(text: string): boolean {
   try {
@@ -76,7 +75,8 @@ function fallbackClipboardCopy(text: string): boolean {
   }
 }
 
-const QR_REFRESH_SECONDS = 600; // 10 menit
+// Fallback bila kelas belum punya pengaturan: QR lama tetap 10 menit.
+const DEFAULT_QR_REFRESH_SECONDS = 600;
 
 function formatQrCountdown(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -155,7 +155,8 @@ export function AttendanceDashboard() {
   const [classes, setClasses] = useState<KelasItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [activeTab, setActiveTab] = useState<TabFilter>("semua");
-  const [qrTimer, setQrTimer] = useState(QR_REFRESH_SECONDS);
+  const [qrTimer, setQrTimer] = useState(DEFAULT_QR_REFRESH_SECONDS);
+  const [qrRefreshSeconds, setQrRefreshSeconds] = useState<number>(DEFAULT_QR_REFRESH_SECONDS);
   const [selectedRecord, setSelectedRecord] = useState<AttendanceRecord | null>(null);
   const [selectedPhotoRecord, setSelectedPhotoRecord] = useState<AttendanceRecord | null>(null);
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
@@ -194,68 +195,19 @@ export function AttendanceDashboard() {
     return HARI_MAP[new Date().getDay()];
   }, []);
 
-  const activeSessionInfo = useMemo(() => {
-    if (classes.length === 0) return null;
-
-    const now = new Date();
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-    const timeToMinutes = (timeStr?: string | null): number => {
-      if (!timeStr) return 0;
-      const parts = timeStr.trim().split(":");
-      return parseInt(parts[0] || "0", 10) * 60 + parseInt(parts[1] || "0", 10);
-    };
-
-    // Kumpulkan seluruh jadwal sesi dari setiap kelas dosen
-    const allSessions: { kelas: KelasItem; jadwal: JadwalItem }[] = [];
-    for (const k of classes) {
-      const jadwals = k.jadwals || k.jadwal || [];
-      for (const j of jadwals) {
-        allSessions.push({ kelas: k, jadwal: j });
-      }
-    }
-
-    // Filter jadwal yang harinya sama dengan hari ini
-    const todaySessions = allSessions.filter(
-      (s) => s.jadwal.hari?.toUpperCase() === todayDayName
-    );
-
-    if (todaySessions.length === 0) {
-      return null; // Tidak ada jadwal/sesi hari ini
-    }
-
-    // 1. Prioritaskan sesi yang sedang berlangsung saat ini (toleransi 30 menit sebelum - 30 menit sesudah)
-    const ongoing = todaySessions.find((s) => {
-      const startMin = timeToMinutes(s.jadwal.jamMulai);
-      const endMin = timeToMinutes(s.jadwal.jamSelesai);
-      if (startMin && endMin) {
-        return currentMinutes >= (startMin - 30) && currentMinutes <= (endMin + 30);
-      }
-      return false;
-    });
-    if (ongoing) return ongoing;
-
-    // 2. Jika tidak ada yang pas jamnya, ambil sesi berikutnya hari ini
-    const upcoming = todaySessions.find((s) => {
-      const startMin = timeToMinutes(s.jadwal.jamMulai);
-      return startMin > currentMinutes;
-    });
-    if (upcoming) return upcoming;
-
-    // 3. Fallback ke sesi pertama hari ini
-    return todaySessions[0];
-  }, [classes, todayDayName]);
+  const activeSessionInfo = useMemo(() => findActiveSessionToday(classes), [classes]);
 
   const activeClass = activeSessionInfo?.kelas || null;
   const activeJadwal = activeSessionInfo?.jadwal || null;
   const activeClassName = activeClass?.nama || "";
   const activeClassCode = activeClass?.kode || "";
-  const activeRoom = activeJadwal?.ruangan || activeClass?.jadwals?.[0]?.ruangan || "Ruang 207";
+  const activeRoom = activeJadwal?.ruangan || activeClass?.jadwals?.[0]?.ruangan || "Ruang";
 
   // --- QR Generator Helper & State ---
   const qrPayload = useMemo(() => {
     return JSON.stringify({
       app: "SATPAMO",
+      kelasId: activeClass?.id || undefined,
       kelas: activeClass ? `${activeClass.nama} ${activeClass.kode}`.trim() : "Tidak Ada Sesi Terjadwal",
       ruang: activeRoom,
       pin: currentPin,
@@ -268,6 +220,26 @@ export function AttendanceDashboard() {
     });
   }, [activeClass, activeRoom, currentPin, isGeofenceActive, geofenceRadius, geofenceLat, geofenceLon, qrTimestamp, qrNonce]);
 
+  const syncQrSessionToBackend = useCallback(
+    (pinVal: string, nonceVal: string, tsVal: number) => {
+      attendanceApi
+        .updateGeofenceSession({
+          isActive: isGeofenceActive,
+          radius: geofenceRadius,
+          latitude: geofenceLat,
+          longitude: geofenceLon,
+          ruangan: activeRoom,
+          kelasId: activeClass?.id,
+          kelasNama: activeClass?.nama,
+          pin: pinVal,
+          qrNonce: nonceVal,
+          qrTimestamp: tsVal,
+        })
+        .catch(() => {});
+    },
+    [isGeofenceActive, geofenceRadius, geofenceLat, geofenceLon, activeRoom, activeClass?.id, activeClass?.nama]
+  );
+
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
@@ -275,20 +247,26 @@ export function AttendanceDashboard() {
 
   const handleGenerateNewPin = () => {
     const nextPin = Math.floor(10000 + Math.random() * 90000).toString();
+    const nextNonce = Math.random().toString(36).substring(2, 7).toUpperCase();
+    const nextTs = Date.now();
     setCurrentPin(nextPin);
-    setQrNonce(Math.random().toString(36).substring(2, 7).toUpperCase());
-    setQrTimestamp(Date.now());
+    setQrNonce(nextNonce);
+    setQrTimestamp(nextTs);
+    syncQrSessionToBackend(nextPin, nextNonce, nextTs);
     triggerToast(`Kode PIN Darurat baru (${nextPin}) berhasil dibuat!`);
   };
 
   const handleRegenerateQr = () => {
-    setQrTimer(QR_REFRESH_SECONDS);
-    setQrNonce(Math.random().toString(36).substring(2, 7).toUpperCase());
-    setQrTimestamp(Date.now());
+    const nextNonce = Math.random().toString(36).substring(2, 7).toUpperCase();
+    const nextTs = Date.now();
+    setQrTimer(qrRefreshSeconds);
+    setQrNonce(nextNonce);
+    setQrTimestamp(nextTs);
+    syncQrSessionToBackend(currentPin, nextNonce, nextTs);
     triggerToast("Token QR sesi berhasil di-generate ulang!");
   };
 
-  // Ambil data geofence aktif dari backend saat kelas dipilih
+  // Ambil data geofence aktif dari backend saat kelas dipilih, lalu sinkronkan PIN & QR aktif
   useEffect(() => {
     attendanceApi
       .getActiveGeofence(activeClass?.id)
@@ -304,10 +282,17 @@ export function AttendanceDashboard() {
             setGeofenceLon(res.data.longitude);
             setCustomLonInput(res.data.longitude.toString());
           }
+          if (res.data.qrIntervalSeconds && res.data.qrIntervalSeconds > 0) {
+            setQrRefreshSeconds(res.data.qrIntervalSeconds);
+            setQrTimer(res.data.qrIntervalSeconds);
+          }
         }
       })
-      .catch(() => {});
-  }, [activeClass?.id]);
+      .catch(() => {})
+      .finally(() => {
+        syncQrSessionToBackend(currentPin, qrNonce, qrTimestamp);
+      });
+  }, [activeClass?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSetCurrentLocation = () => {
     if (!navigator.geolocation) {
@@ -409,7 +394,9 @@ export function AttendanceDashboard() {
                 latitude: geofenceLat,
                 longitude: geofenceLon,
               });
-            } catch {}
+            } catch (syncErr) {
+              console.warn("Gagal menyinkronkan geofence setelah GPS gagal:", syncErr);
+            }
           },
           { enableHighAccuracy: true, timeout: 8000 }
         );
@@ -475,15 +462,35 @@ export function AttendanceDashboard() {
     }
   };
 
-  // Auto-refresh countdown for QR (10 menit / 600 detik)
+  // Auto-refresh countdown for QR (durasi mengikuti pengaturan kuota kelas)
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const syncRef = useRef(syncQrSessionToBackend);
+  const pinRef = useRef(currentPin);
+  const qrRefreshRef = useRef(qrRefreshSeconds);
+
+  // Ref disegarkan lewat effect, bukan saat render, agar tidak mengubah ref di tengah render.
+  useEffect(() => {
+    syncRef.current = syncQrSessionToBackend;
+  }, [syncQrSessionToBackend]);
+
+  useEffect(() => {
+    pinRef.current = currentPin;
+  }, [currentPin]);
+
+  useEffect(() => {
+    qrRefreshRef.current = qrRefreshSeconds;
+  }, [qrRefreshSeconds]);
+
   useEffect(() => {
     timerRef.current = setInterval(() => {
       setQrTimer((t) => {
         if (t <= 1) {
-          setQrNonce(Math.random().toString(36).substring(2, 7).toUpperCase());
-          setQrTimestamp(Date.now());
-          return QR_REFRESH_SECONDS;
+          const nextNonce = Math.random().toString(36).substring(2, 7).toUpperCase();
+          const nextTs = Date.now();
+          setQrNonce(nextNonce);
+          setQrTimestamp(nextTs);
+          syncRef.current(pinRef.current, nextNonce, nextTs);
+          return qrRefreshRef.current;
         }
         return t - 1;
       });
@@ -517,19 +524,7 @@ export function AttendanceDashboard() {
       }
 
       // Deteksi otomatis kelas yang memiliki jadwal aktif hari ini
-      const HARI_MAP = ["MINGGU", "SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU"] as const;
-      const todayHari = HARI_MAP[new Date().getDay()];
-      let foundTodayClass: KelasItem | null = null;
-      if (availableClasses.length > 0) {
-        for (const k of availableClasses) {
-          const jadwals = k.jadwals || k.jadwal || [];
-          if (jadwals.some((j) => j.hari?.toUpperCase() === todayHari)) {
-            foundTodayClass = k;
-            break;
-          }
-        }
-        currentClass = foundTodayClass;
-      }
+      currentClass = findActiveSessionToday(availableClasses)?.kelas ?? null;
 
       // 2. Fetch presensi kelas terkait atau fallback global presensi
       if (currentClass?.id) {
@@ -995,11 +990,7 @@ export function AttendanceDashboard() {
               <Menu className="w-5 h-5" />
             </button>
           }
-          locationLabel={
-            activeClass
-              ? formatLocationLabel(activeRoom, activeClassName, activeClassCode)
-              : null
-          }
+          locationLabel={getActiveLocationLabel(classes)}
           onRefresh={() => fetchAttendanceData(false)}
           isRefreshing={isSyncing}
         />
@@ -1243,7 +1234,7 @@ export function AttendanceDashboard() {
                   <div className="h-1.5 bg-black/10 rounded-full overflow-hidden border border-white/60">
                     <motion.div
                       className="h-full bg-gradient-to-r from-sky-500 to-blue-600 rounded-full"
-                      style={{ width: `${(qrTimer / QR_REFRESH_SECONDS) * 100}%` }}
+                      style={{ width: `${(qrTimer / qrRefreshSeconds) * 100}%` }}
                       transition={{ duration: 0.5 }}
                     />
                   </div>
@@ -1340,8 +1331,8 @@ export function AttendanceDashboard() {
                       </div>
 
                       {/* Status & Switch */}
-                      <div className="flex items-center justify-between gap-3 my-1">
-                        <div className="min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 my-1">
+                        <div className="flex-1 min-w-[175px] max-w-full">
                           <p className="text-sm sm:text-base font-black text-slate-900 leading-tight">
                             {isGeofenceActive ? `Radius ${geofenceRadius}m (Aktif)` : "Bebas Lokasi (Nonaktif)"}
                           </p>
@@ -1353,26 +1344,26 @@ export function AttendanceDashboard() {
                         </div>
 
                         {/* Switch Button & Actions */}
-                        <div className="shrink-0 flex items-center gap-2">
+                        <div className="shrink-0 ml-auto flex items-center gap-2 flex-wrap justify-end">
                           {isGeofenceActive && (
                             <>
                               <button
                                 type="button"
                                 onClick={() => setIsEditingCoords(!isEditingCoords)}
-                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold shadow-xs transition-colors flex items-center gap-1"
+                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold shadow-xs transition-colors flex items-center gap-1 whitespace-nowrap"
                                 title="Kalibrasi koordinat latitude & longitude secara manual"
                               >
-                                <Settings className="w-3 h-3" />
+                                <Settings className="w-3 h-3 shrink-0" />
                                 {isEditingCoords ? "Tutup" : "Kalibrasi"}
                               </button>
                               <button
                                 type="button"
                                 onClick={handleSetCurrentLocation}
                                 disabled={isGettingGps}
-                                className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold shadow-xs transition-colors flex items-center gap-1"
+                                className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-bold shadow-xs transition-colors flex items-center gap-1 whitespace-nowrap"
                                 title="Set titik tengah koordinat geofence ke posisi GPS browser saat ini"
                               >
-                                <MapPin className="w-3 h-3" />
+                                <MapPin className="w-3 h-3 shrink-0" />
                                 {isGettingGps ? "Mencari GPS..." : "Set GPS Saya"}
                               </button>
                             </>
@@ -1998,7 +1989,7 @@ export function AttendanceDashboard() {
                 <div className="h-2 bg-sky-100 rounded-full overflow-hidden border border-sky-200/60">
                   <motion.div
                     className="h-full bg-sky-600 rounded-full"
-                    style={{ width: `${(qrTimer / QR_REFRESH_SECONDS) * 100}%` }}
+                    style={{ width: `${(qrTimer / qrRefreshSeconds) * 100}%` }}
                     transition={{ duration: 0.5 }}
                   />
                 </div>
@@ -2091,6 +2082,9 @@ export function AttendanceDashboard() {
                   </div>
                 )}
               </div>
+              <p className="text-[10px] text-slate-500 font-medium text-center -mt-1">
+                Foto selfie disimpan maksimal 24 jam, lalu dihapus otomatis dari server.
+              </p>
 
               {/* Verification & Geofence Details */}
               <div className="grid grid-cols-2 gap-2.5 text-xs">
@@ -2110,11 +2104,14 @@ export function AttendanceDashboard() {
                   <div className="flex items-center gap-1.5 mt-1">
                     <ShieldCheck className="w-3.5 h-3.5 text-sky-700 shrink-0" />
                     <span className="font-black text-sky-950">
-                      {selectedPhotoRecord.aiVerification?.verdict ?? "VERIFIED"}
+                      {selectedPhotoRecord.aiVerification?.verdict ?? "PENDING_REVIEW"}
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-600 mt-1 font-semibold">
-                    Confidence {selectedPhotoRecord.aiVerification?.confidence ? `${Math.round(selectedPhotoRecord.aiVerification.confidence * 100)}%` : "98%"}
+                    Confidence{" "}
+                    {typeof selectedPhotoRecord.aiVerification?.confidence === "number"
+                      ? `${Math.round(selectedPhotoRecord.aiVerification.confidence)}%`
+                      : "—"}
                   </p>
                 </div>
               </div>

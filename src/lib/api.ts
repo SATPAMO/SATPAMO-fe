@@ -8,29 +8,27 @@ const BASE_URL = "/api";
 
 // --- Types ------------------------------------------------------------------
 
+export interface AttendanceVerification {
+  location: {
+    isSessionActive: boolean;
+    isGeofenceActive: boolean;
+    isValid: boolean;
+    distance: number;
+    centerLat: number;
+    centerLon: number;
+    maxRadius: number;
+    ruangan: string | null;
+    reason: string;
+  };
+  ai: AiVerificationResult;
+}
+
 export interface ApiResponse<T = unknown> {
   success: boolean;
   message?: string;
   data?: T;
   errors?: { msg: string; path: string }[];
-  verification?: {
-    location: {
-      distance: number;
-      isValid: boolean;
-      campusLat: number;
-      campusLon: number;
-      maxRadius: number;
-    };
-    ai: {
-      verdict: "VERIFIED" | "SUSPICIOUS" | "REJECTED" | "PENDING_REVIEW";
-      isRealPerson: boolean;
-      isFaceClear: boolean;
-      spoofDetected: boolean;
-      confidence: number;
-      environment: string;
-      reason: string;
-    };
-  };
+  verification?: AttendanceVerification;
 }
 
 export interface DosenUser {
@@ -47,6 +45,18 @@ export interface MahasiswaSimple {
   name: string;
   jurusan: string;
   semester: number;
+}
+
+/** Akun mahasiswa yang dikembalikan endpoint aktivasi/registrasi. */
+export interface MahasiswaAccount extends MahasiswaSimple {
+  email: string | null;
+  createdAt: string;
+}
+
+/** Satu baris yang gagal diproses saat import data mahasiswa. */
+export interface ImportRowError {
+  nim: string;
+  reason: string;
 }
 
 export interface AiVerificationResult {
@@ -72,6 +82,7 @@ export interface AttendanceRecord {
   checkIn: string | null;
   checkOut: string | null;
   status: "PRESENT" | "LATE" | "ABSENT" | "IZIN";
+  pertemuanKe?: number | null;
   notes: string | null;
   photo?: string | null;
   latitude?: number | null;
@@ -99,6 +110,7 @@ export interface GeofenceSession {
   ruangan: string;
   kelasId: string;
   updatedAt: string;
+  qrIntervalSeconds?: number;
 }
 
 export interface AiInsight {
@@ -170,7 +182,7 @@ export const authApi = {
     }),
 
   registerMahasiswa: (data: { nim: string; name: string; email?: string; password: string }) =>
-    request<{ mahasiswa: any; token: string }>('/auth/register-mahasiswa', {
+    request<{ mahasiswa: MahasiswaAccount; token: string }>('/auth/register-mahasiswa', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -202,7 +214,7 @@ export const authApi = {
 
   activate: (token: string, password: string) =>
     request<{
-      mahasiswa: any;
+      mahasiswa: MahasiswaAccount;
       token: string;
     }>('/auth/activate', {
       method: 'POST',
@@ -248,6 +260,8 @@ export const attendanceApi = {
     photo: string;
     latitude: number;
     longitude: number;
+    kelasId?: string;
+    pertemuanKe?: number;
     notes?: string;
   }) =>
     request<AttendanceRecord>("/attendance/check-in", {
@@ -259,6 +273,8 @@ export const attendanceApi = {
     mahasiswaId: string;
     date: string;
     status: string;
+    kelasId?: string;
+    pertemuanKe?: number;
     checkIn?: string;
     checkOut?: string;
     notes?: string;
@@ -279,11 +295,15 @@ export const attendanceApi = {
 
   updateGeofenceSession: (data: {
     isActive: boolean;
-    radius: number;
+    radius?: number;
     latitude?: number;
     longitude?: number;
     ruangan?: string;
     kelasId?: string;
+    pin?: string;
+    qrNonce?: string;
+    qrTimestamp?: number;
+    kelasNama?: string;
   }) =>
     request<GeofenceSession>("/attendance/session/geofence", {
       method: "POST",
@@ -298,7 +318,7 @@ export const mahasiswaApi = {
     request<MahasiswaSimple[]>("/mahasiswa/public"),
 
   importCsv: (students: { nim: string; name: string; email?: string; jurusan: string; semester: number }[]) =>
-    request<{ inserted: number; updated: number; errors: any[] }>('/mahasiswa/import-csv', {
+    request<{ inserted: number; updated: number; errors: ImportRowError[] }>('/mahasiswa/import-csv', {
       method: 'POST',
       body: JSON.stringify({ students }),
     }),
@@ -306,6 +326,56 @@ export const mahasiswaApi = {
   getAll: (params?: { search?: string; jurusan?: string; semester?: string }) => {
     return request<MahasiswaSimple[]>(`/mahasiswa${buildQueryString(params)}`);
   },
+};
+
+// --- Notification API --------------------------------------------------------
+
+export interface NotificationItem {
+  id: string;
+  mahasiswaId: string;
+  kelasId?: string | null;
+  sender: string;
+  title: string;
+  categoryTag: string;
+  body: string;
+  type: "SISTEM" | "DOSEN";
+  timeSchedule?: string | null;
+  classMode?: string | null;
+  roomLocation?: string | null;
+  actionLabel?: string | null;
+  actionUrl?: string | null;
+  avatarInitials?: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export const notificationApi = {
+  getAll: (params?: { kelasId?: string; mahasiswaId?: string }) =>
+    request<NotificationItem[]>(`/notifications${buildQueryString(params)}`),
+
+  markAllRead: (mahasiswaId: string) =>
+    request<{ updatedCount: number }>("/notifications/read-all", {
+      method: "PATCH",
+      body: JSON.stringify({ mahasiswaId }),
+    }),
+
+  send: (data: {
+    kelasId?: string;
+    mahasiswaId?: string;
+    title: string;
+    body: string;
+    categoryTag?: string;
+    type?: "SISTEM" | "DOSEN";
+    timeSchedule?: string;
+    classMode?: string;
+    roomLocation?: string;
+    actionLabel?: string;
+    actionUrl?: string;
+  }) =>
+    request<{ sentCount?: number }>("/notifications", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
 };
 
 // --- AI API ------------------------------------------------------------------
@@ -339,6 +409,27 @@ export interface JadwalItem {
   jamSelesai: string;
   ruangan?: string | null;
   isActive?: boolean;
+}
+
+export interface JadwalInput {
+  hari: string;
+  jamMulai: string;
+  jamSelesai: string;
+  ruangan?: string;
+}
+
+export interface KelasCreatePayload {
+  kode: string;
+  nama: string;
+  deskripsi?: string;
+  dosenId?: string;
+  jadwals?: JadwalInput[];
+}
+
+export interface KelasUpdatePayload {
+  kode?: string;
+  nama?: string;
+  deskripsi?: string;
 }
 
 export interface KelasItem {
@@ -449,7 +540,7 @@ export interface ClassAttendanceStudent {
   longitude?: number | null;
   distance?: number | null;
   isLocationValid?: boolean;
-  verification?: any;
+  verification?: AttendanceVerification;
   aiVerification?: AiVerificationResult | null;
   pertemuanKe?: number;
 }
@@ -475,12 +566,13 @@ export interface ClassAttendanceResponse {
 export const kelasApi = {
   getAll: async () => request<KelasItem[]>("/kelas"),
   getById: async (id: number | string) => request<KelasDetail>(`/kelas/${id}`),
-  create: async (data: any) => request<KelasItem>("/kelas", { method: "POST", body: JSON.stringify(data) }),
-  update: async (id: number | string, data: any) => request<KelasItem>(`/kelas/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  create: async (data: KelasCreatePayload) => request<KelasItem>("/kelas", { method: "POST", body: JSON.stringify(data) }),
+  update: async (id: number | string, data: KelasUpdatePayload) => request<KelasItem>(`/kelas/${id}`, { method: "PUT", body: JSON.stringify(data) }),
   delete: async (id: number | string) => request(`/kelas/${id}`, { method: "DELETE" }),
   
   // Jadwal
-  addJadwal: async (kelasId: number | string, data: any) => request(`/kelas/${kelasId}/jadwal`, { method: "POST", body: JSON.stringify(data) }),
+  addJadwal: async (kelasId: number | string, data: JadwalInput) =>
+    request<JadwalItem>(`/kelas/${kelasId}/jadwal`, { method: "POST", body: JSON.stringify(data) }),
   deleteJadwal: async (kelasId: number | string, jadwalId: number | string) => request(`/kelas/${kelasId}/jadwal/${jadwalId}`, { method: "DELETE" }),
   
   // Mahasiswa
@@ -488,7 +580,12 @@ export const kelasApi = {
     request(`/kelas/${kelasId}/mahasiswa`, { method: "POST", body: JSON.stringify(data) }),
   
   addMahasiswaBulk: async (kelasId: number | string, nims: string[]) =>
-    request<{ totalAdded: number; added: any[]; alreadyEnrolled: any[]; notFound: string[] }>(`/kelas/${kelasId}/mahasiswa/bulk`, {
+    request<{
+      totalAdded: number;
+      added: { nim: string; name: string }[];
+      alreadyEnrolled: { nim: string; name: string }[];
+      notFound: string[];
+    }>(`/kelas/${kelasId}/mahasiswa/bulk`, {
       method: "POST",
       body: JSON.stringify({ nims }),
     }),
@@ -506,7 +603,7 @@ export const kelasApi = {
   },
   
   importMahasiswaCsv: async (kelasId: number | string, students: { nim: string; name: string; email?: string; jurusan: string; semester: number }[]) =>
-    request<{ imported: number; updated: number; enrolled: number; alreadyEnrolled: number; errors: any[] }>(`/kelas/${kelasId}/mahasiswa/import-csv`, {
+    request<{ imported: number; updated: number; enrolled: number; alreadyEnrolled: number; errors: ImportRowError[] }>(`/kelas/${kelasId}/mahasiswa/import-csv`, {
       method: 'POST',
       body: JSON.stringify({ students }),
     }),
@@ -544,6 +641,145 @@ export const kelasApi = {
     notes?: string;
   }) => 
     request(`/kelas/${kelasId}/attendance`, { method: "POST", body: JSON.stringify(data) }),
+
+  getStatistik: async (kelasId: number | string) =>
+    request<KelasStatistik>(`/kelas/${kelasId}/statistik`),
+};
+
+// --- Statistik Kelas ---------------------------------------------------------
+
+export type LateConversionPolicy = "ALPHA" | "TOLERANSI" | "MANUAL";
+
+export interface PengaturanKuota {
+  kelasId: string;
+  minAttendancePercent: number;
+  toleranceMinutes: number;
+  lateConversionPolicy: LateConversionPolicy;
+  maxAlphaSessions: number;
+  suratDokterMaxDays: number;
+  notifyCritical: boolean;
+  notifyWaliBaak: boolean;
+  geofenceRadius: number;
+  geofenceLatitude: number;
+  geofenceLongitude: number;
+  qrIntervalSeconds: number;
+  deviceFingerprinting: boolean;
+  updatedBy?: string | null;
+  updatedAt?: string;
+}
+
+export type PengaturanKuotaInput = Partial<Omit<PengaturanKuota, "kelasId" | "updatedBy" | "updatedAt">>;
+
+export interface PengaturanKuotaAuditItem {
+  id: string;
+  field: string;
+  oldValue: string | null;
+  newValue: string | null;
+  actorName: string | null;
+  createdAt: string;
+}
+
+export interface StatistikSession {
+  key: string;
+  urutan: number;
+  date: string;
+  pertemuanKe: number | null;
+  present: number;
+  late: number;
+  absent: number;
+  izin: number;
+  sakit: number;
+  total: number;
+  percent: number;
+}
+
+export interface StatistikDistributionItem {
+  status: "PRESENT" | "LATE" | "IZIN" | "SAKIT" | "ABSENT";
+  label: string;
+  count: number;
+  percent: number;
+}
+
+export interface StatistikStudent {
+  id: string;
+  nim: string;
+  name: string;
+  total: number;
+  present: number;
+  late: number;
+  absent: number;
+  izin: number;
+  sakit: number;
+  attended: number;
+  percent: number;
+  onTimePercent: number;
+  atRisk: boolean;
+  absentRecordIds: string[];
+}
+
+export interface KelasStatistik {
+  kelas: {
+    id: string;
+    kode: string;
+    nama: string;
+    dosen?: { id: string; username: string; email: string } | null;
+    jadwals: JadwalItem[];
+  };
+  pengaturan: {
+    minAttendancePercent: number;
+    toleranceMinutes: number;
+    lateConversionPolicy: LateConversionPolicy;
+    geofenceRadius: number;
+    geofenceLatitude: number;
+    geofenceLongitude: number;
+    maxAlphaSessions: number;
+    qrIntervalSeconds: number;
+  };
+  summary: {
+    totalStudents: number;
+    studentsWithData: number;
+    totalSessions: number;
+    totalRecords: number;
+    present: number;
+    late: number;
+    izin: number;
+    sakit: number;
+    absent: number;
+    avgAttendancePercent: number;
+    avgOnTimePercent: number;
+    atRiskCount: number;
+    criticalCount: number;
+    perfectCount: number;
+    locationCompliancePercent: number;
+    locationValidCount: number;
+    locationTotalCount: number;
+  };
+  sessions: StatistikSession[];
+  distribution: StatistikDistributionItem[];
+  students: StatistikStudent[];
+}
+
+// --- Pengaturan Kuota API ----------------------------------------------------
+
+export const pengaturanApi = {
+  get: async (kelasId: string) =>
+    request<PengaturanKuota>(`/pengaturan/kuota?kelasId=${encodeURIComponent(kelasId)}`),
+
+  save: async (kelasId: string, data: PengaturanKuotaInput) =>
+    request<PengaturanKuota>(`/pengaturan/kuota?kelasId=${encodeURIComponent(kelasId)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  reset: async (kelasId: string) =>
+    request<PengaturanKuota>(`/pengaturan/kuota/reset?kelasId=${encodeURIComponent(kelasId)}`, {
+      method: "POST",
+    }),
+
+  getAudit: async (kelasId: string, limit = 5) =>
+    request<PengaturanKuotaAuditItem[]>(
+      `/pengaturan/kuota/audit?kelasId=${encodeURIComponent(kelasId)}&limit=${limit}`
+    ),
 };
 
 

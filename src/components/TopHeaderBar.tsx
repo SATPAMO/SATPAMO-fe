@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { DoorOpen, RefreshCw } from "lucide-react";
 import { AccountAvatar } from "./AccountAvatar";
+import { NO_ACTIVE_SESSION_LABEL } from "../lib/formatters";
 
 export interface TopHeaderBarProps {
   /** Location pill label. Hidden when null/undefined/empty. */
@@ -25,7 +26,9 @@ export function TopHeaderBar({
   leadingSlot,
   className = "",
 }: TopHeaderBarProps) {
-  const showLocation = Boolean(locationLabel?.trim());
+  const trimmedLabel = locationLabel?.trim();
+  const showLocation = Boolean(trimmedLabel);
+  const isInactiveSession = trimmedLabel === NO_ACTIVE_SESSION_LABEL;
 
   return (
     <div
@@ -41,9 +44,23 @@ export function TopHeaderBar({
         </div>
         {showLocation ? (
           <div className="inline-flex items-center gap-2.5 glass-pill rounded-2xl px-3.5 py-2 shadow-sm max-w-full min-w-0">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 animate-pulse" />
-            <span className="text-xs font-bold text-slate-900 truncate">{locationLabel}</span>
-            <DoorOpen className="w-3.5 h-3.5 text-slate-800 ml-1 shrink-0" />
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                isInactiveSession ? "bg-slate-400" : "bg-emerald-500 animate-pulse"
+              }`}
+            />
+            <span
+              className={`text-xs font-bold truncate ${
+                isInactiveSession ? "text-slate-700" : "text-slate-900"
+              }`}
+            >
+              {trimmedLabel}
+            </span>
+            <DoorOpen
+              className={`w-3.5 h-3.5 ml-1 shrink-0 ${
+                isInactiveSession ? "text-slate-500" : "text-slate-800"
+              }`}
+            />
           </div>
         ) : null}
       </div>

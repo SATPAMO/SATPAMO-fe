@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -23,25 +23,91 @@ import {
   Smartphone,
   PhoneCall,
   History,
-  FileCheck
+  FileCheck,
+  Loader2,
+  ChevronDown
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { TopHeaderBar } from "../components/TopHeaderBar";
 import { AccountAvatar } from "../components/AccountAvatar";
+import { findActiveSessionToday, getActiveLocationLabel } from "../lib/formatters";
+import {
+  kelasApi,
+  pengaturanApi,
+  type KelasItem,
+  type KelasStatistik,
+  type LateConversionPolicy,
+  type PengaturanKuota as PengaturanKuotaData,
+  type PengaturanKuotaAuditItem,
+} from "../lib/api";
+
+const POLICY_OPTIONS: {
+  value: LateConversionPolicy;
+  title: string;
+  description: string;
+}[] = [
+  {
+    value: "ALPHA",
+    title: "2x Terlambat = 1x Alpha",
+    description:
+      "Akumulasi dua kali keterlambatan di atas toleransi memotong kuota satu sesi hadir.",
+  },
+  {
+    value: "TOLERANSI",
+    title: "Potongan Bertahap (0.5x)",
+    description:
+      "Keterlambatan dihitung 50% poin kehadiran tanpa langsung mengubah status menjadi alpha.",
+  },
+  {
+    value: "MANUAL",
+    title: "Tinjauan Manual Dosen",
+    description:
+      "Keterlambatan dicatat apa adanya; konversi dilakukan dosen saat evaluasi akhir.",
+  },
+];
+
+const AUDIT_FIELD_LABELS: Record<string, string> = {
+  minAttendancePercent: "Ambang Kehadiran",
+  toleranceMinutes: "Toleransi Keterlambatan",
+  lateConversionPolicy: "Kebijakan Konversi",
+  maxAlphaSessions: "Maksimal Alpha",
+  suratDokterMaxDays: "Batas Surat Dokter",
+  notifyCritical: "Peringatan Kritis",
+  notifyWaliBaak: "Tembusan Wali & BAAK",
+  geofenceRadius: "Radius Geofence",
+  geofenceLatitude: "Latitude",
+  geofenceLongitude: "Longitude",
+  qrIntervalSeconds: "Rotasi Token QR",
+  deviceFingerprinting: "Device Fingerprinting",
+};
 
 export function PengaturanKuota() {
   const navigate = useNavigate();
   const { dosen, logout } = useAuth();
 
-  // State
+  // Kelas & data backend
+  const [classes, setClasses] = useState<KelasItem[]>([]);
+  const [selectedKelasId, setSelectedKelasId] = useState<string>("");
+  const [kelasMenuOpen, setKelasMenuOpen] = useState(false);
+  const [statistik, setStatistik] = useState<KelasStatistik | null>(null);
+  const [audit, setAudit] = useState<PengaturanKuotaAuditItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Form state (sumbernya dari API)
   const [minAttendancePercent, setMinAttendancePercent] = useState<number>(75);
-  const [conversionPolicy, setConversionPolicy] = useState<"2x_alpha" | "bertahap">("2x_alpha");
+  const [conversionPolicy, setConversionPolicy] = useState<LateConversionPolicy>("ALPHA");
   const [toleranceMinutes, setToleranceMinutes] = useState<number>(15);
+  const [maxAlphaSessions, setMaxAlphaSessions] = useState<number>(3);
+  const [suratDokterMaxDays, setSuratDokterMaxDays] = useState<number>(3);
   const [notifyCritical, setNotifyCritical] = useState<boolean>(true);
-  const [notifyWaliBaak, setNotifyWaliBaak] = useState<boolean>(true);
-  const [scannerRadius, setScannerRadius] = useState<number>(50);
-  const [qrInterval, setQrInterval] = useState<number>(15);
-  const [deviceFingerprinting, setDeviceFingerprinting] = useState<boolean>(true);
+  const [notifyWaliBaak, setNotifyWaliBaak] = useState<boolean>(false);
+  const [scannerRadius, setScannerRadius] = useState<number>(100);
+  const [qrInterval, setQrInterval] = useState<number>(30);
+  const [deviceFingerprinting, setDeviceFingerprinting] = useState<boolean>(false);
+  const [geofenceLat, setGeofenceLat] = useState<number>(-7.9683715);
+  const [geofenceLon, setGeofenceLon] = useState<number>(112.5925326);
+  const [updatedAt, setUpdatedAt] = useState<string | null>(null);
+  const [updatedBy, setUpdatedBy] = useState<string | null>(null);
 
   // Modals & Toasts
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -49,6 +115,8 @@ export function PengaturanKuota() {
   const [showCalibrationModal, setShowCalibrationModal] = useState<boolean>(false);
   const [showHelpdeskModal, setShowHelpdeskModal] = useState<boolean>(false);
   const [isCalibrating, setIsCalibrating] = useState<boolean>(false);
+  const [calibrationError, setCalibrationError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
 
   const navItems = [
     { icon: <Radio className="w-4 h-4" />, label: "Live Monitoring", active: false, path: "/" },
@@ -63,34 +131,182 @@ export function PengaturanKuota() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const handleSave = () => {
-    triggerToast("Perubahan pengaturan kuota & batas presensi berhasil disimpan!");
+  const applySettingToForm = useCallback((data: PengaturanKuotaData) => {
+    setMinAttendancePercent(data.minAttendancePercent);
+    setConversionPolicy(data.lateConversionPolicy);
+    setToleranceMinutes(data.toleranceMinutes);
+    setMaxAlphaSessions(data.maxAlphaSessions);
+    setSuratDokterMaxDays(data.suratDokterMaxDays);
+    setNotifyCritical(data.notifyCritical);
+    setNotifyWaliBaak(data.notifyWaliBaak);
+    setScannerRadius(data.geofenceRadius);
+    setQrInterval(data.qrIntervalSeconds);
+    setDeviceFingerprinting(data.deviceFingerprinting);
+    setGeofenceLat(data.geofenceLatitude);
+    setGeofenceLon(data.geofenceLongitude);
+    setUpdatedAt(data.updatedAt ?? null);
+    setUpdatedBy(data.updatedBy ?? null);
+  }, []);
+
+  // Muat daftar kelas sekali
+  useEffect(() => {
+    let ignore = false;
+    const load = async () => {
+      try {
+        const res = await kelasApi.getAll();
+        if (ignore) return;
+        const list = res.data || [];
+        setClasses(list);
+        if (list.length > 0) {
+          const todayClass = findActiveSessionToday(list)?.kelas ?? list[0];
+          setSelectedKelasId((prev) => (prev && list.some((k) => k.id === prev) ? prev : todayClass.id));
+        } else {
+          setIsLoading(false);
+        }
+      } catch {
+        if (!ignore) {
+          setIsLoading(false);
+          triggerToast("Gagal memuat daftar kelas.");
+        }
+      }
+    };
+    load();
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  const loadKelasData = useCallback(
+    async (kelasId: string) => {
+      if (!kelasId) return;
+      setIsLoading(true);
+      try {
+        const [settingRes, auditRes, statRes] = await Promise.all([
+          pengaturanApi.get(kelasId),
+          pengaturanApi.getAudit(kelasId, 5).catch(() => ({ data: [] as PengaturanKuotaAuditItem[] })),
+          kelasApi.getStatistik(kelasId).catch(() => ({ data: null })),
+        ]);
+        if (settingRes.data) applySettingToForm(settingRes.data);
+        setAudit(auditRes.data || []);
+        setStatistik(statRes.data ?? null);
+      } catch {
+        triggerToast("Gagal memuat pengaturan kuota kelas ini.");
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [applySettingToForm]
+  );
+
+  useEffect(() => {
+    // loadKelasData hanya mengubah state setelah await.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadKelasData(selectedKelasId);
+  }, [selectedKelasId, loadKelasData]);
+
+  const activeClass = classes.find((k) => k.id === selectedKelasId) || null;
+
+  const locationLabel = getActiveLocationLabel(classes);
+
+  // Simulasi dari data mahasiswa nyata
+  const simulation = useMemo(() => {
+    const students = (statistik?.students ?? []).filter((s) => s.total > 0);
+    const stricterThreshold = Math.min(90, minAttendancePercent + 5);
+    const current = students.filter((s) => s.percent < minAttendancePercent);
+    const stricter = students.filter((s) => s.percent < stricterThreshold);
+    return {
+      totalStudents: statistik?.summary.totalStudents ?? 0,
+      sessions: statistik?.summary.totalSessions ?? 0,
+      currentCount: current.length,
+      stricterThreshold,
+      stricterCount: stricter.length,
+      names: current
+        .slice(0, 3)
+        .map((s) => `${s.name} (${s.percent}%)`)
+        .join(", "),
+      maxAlpha: Math.floor(
+        ((statistik?.summary.totalSessions ?? 0) * (100 - minAttendancePercent)) / 100
+      ),
+    };
+  }, [statistik, minAttendancePercent]);
+
+  const handleSave = async () => {
+    if (!selectedKelasId) return;
+    setIsSaving(true);
+    try {
+      const res = await pengaturanApi.save(selectedKelasId, {
+        minAttendancePercent,
+        toleranceMinutes,
+        lateConversionPolicy: conversionPolicy,
+        maxAlphaSessions,
+        suratDokterMaxDays,
+        notifyCritical,
+        notifyWaliBaak,
+        geofenceRadius: scannerRadius,
+        geofenceLatitude: geofenceLat,
+        geofenceLongitude: geofenceLon,
+        qrIntervalSeconds: qrInterval,
+        deviceFingerprinting,
+      });
+      if (res.data) applySettingToForm(res.data);
+      const auditRes = await pengaturanApi.getAudit(selectedKelasId, 5).catch(() => null);
+      if (auditRes?.data) setAudit(auditRes.data);
+      triggerToast(res.message || "Pengaturan kuota berhasil disimpan.");
+    } catch {
+      triggerToast("Gagal menyimpan pengaturan kuota.");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleResetToDefault = () => {
-    setMinAttendancePercent(75);
-    setConversionPolicy("2x_alpha");
-    setToleranceMinutes(15);
-    setNotifyCritical(true);
-    setNotifyWaliBaak(true);
-    setScannerRadius(50);
-    setQrInterval(15);
-    setDeviceFingerprinting(true);
-    setShowResetModal(false);
-    triggerToast("Pengaturan telah di-reset ke standar default regulasi BAAK!");
+  const handleResetToDefault = async () => {
+    if (!selectedKelasId) {
+      setShowResetModal(false);
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const res = await pengaturanApi.reset(selectedKelasId);
+      if (res.data) applySettingToForm(res.data);
+      const auditRes = await pengaturanApi.getAudit(selectedKelasId, 5).catch(() => null);
+      if (auditRes?.data) setAudit(auditRes.data);
+      setShowResetModal(false);
+      triggerToast("Pengaturan dikembalikan ke standar default BAAK.");
+    } catch {
+      triggerToast("Gagal mereset pengaturan.");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleCalibrate = () => {
+    if (!navigator.geolocation) {
+      setCalibrationError("Perangkat ini tidak mendukung geolokasi.");
+      return;
+    }
     setIsCalibrating(true);
-    setTimeout(() => {
-      setIsCalibrating(false);
-      setShowCalibrationModal(false);
-      triggerToast("Koordinat GPS Lab Mobile Ruang 207 berhasil dikalibrasi ulang (-6.89042, 107.61031)!");
-    }, 1500);
+    setCalibrationError(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setGeofenceLat(Number(position.coords.latitude.toFixed(7)));
+        setGeofenceLon(Number(position.coords.longitude.toFixed(7)));
+        setIsCalibrating(false);
+        setShowCalibrationModal(false);
+        triggerToast(
+          `Koordinat diperbarui ke ${position.coords.latitude.toFixed(5)}, ${position.coords.longitude.toFixed(5)}. Tekan Simpan untuk menerapkan.`
+        );
+      },
+      (error) => {
+        setIsCalibrating(false);
+        setCalibrationError(
+          error.code === error.PERMISSION_DENIED
+            ? "Izin lokasi ditolak browser. Aktifkan lalu coba lagi."
+            : "Gagal membaca koordinat GPS. Pastikan GPS aktif."
+        );
+      },
+      { enableHighAccuracy: true, timeout: 12000 }
+    );
   };
-
-  // Dynamic simulation calculations
-  const atRiskCount = minAttendancePercent <= 70 ? 1 : minAttendancePercent <= 75 ? 2 : minAttendancePercent <= 80 ? 5 : 8;
 
   return (
     <div
@@ -139,9 +355,11 @@ export function PengaturanKuota() {
           <AccountAvatar />
           <div className="min-w-0">
             <p className="text-slate-900 text-xs font-black leading-tight truncate">
-              {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
+              {dosen?.username ?? "Dosen"}
             </p>
-            <p className="text-slate-500 text-[10px] font-bold truncate">NIP: 123456789098761</p>
+            <p className="text-slate-500 text-[10px] font-bold truncate">
+              {dosen?.email ?? "-"}
+            </p>
           </div>
         </div>
 
@@ -198,10 +416,11 @@ export function PengaturanKuota() {
 
         <TopHeaderBar
           className="relative z-10"
-          locationLabel="Ruang 207: Pemrograman Mobile (Kelas T3A)"
+          locationLabel={locationLabel}
+          isRefreshing={isLoading}
           onRefresh={() => {
-            setToastMessage("Menyegarkan data pengaturan kuota...");
-            setTimeout(() => setToastMessage(null), 2500);
+            triggerToast("Menyegarkan data pengaturan kuota...");
+            loadKelasData(selectedKelasId);
           }}
           refreshTitle="Refresh Data Pengaturan"
         />
@@ -209,7 +428,7 @@ export function PengaturanKuota() {
         {/* Page Title & Top Actions Row */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
           <div>
-            <div className="flex items-center gap-2 mb-1">
+            <div className="flex items-center gap-2 mb-1 flex-wrap">
               <h2 className="text-2xl font-black text-slate-900 tracking-tight">
                 Pengaturan Kuota & Batas Ambang Presensi
               </h2>
@@ -218,14 +437,51 @@ export function PengaturanKuota() {
               </span>
             </div>
             <p className="text-xs text-slate-700 mt-0.5">
-              Atur batas minimum kehadiran, toleransi keterlambatan, dan ambang risiko untuk 42 mahasiswa di Ruang 207 Kelas T3A.
+              Atur batas minimum kehadiran, toleransi keterlambatan, dan ambang risiko untuk{" "}
+              {statistik?.summary.totalStudents ?? 0} mahasiswa di {activeClass?.nama ?? "kelas terpilih"}.
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+            {/* Class selector */}
+            <div className="relative" data-dropdown>
+              <button
+                onClick={() => setKelasMenuOpen((open) => !open)}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold glass-pill hover:bg-white/60 text-slate-800 hover:text-slate-950 shadow-xs transition-all flex items-center gap-1.5 max-w-[260px]"
+              >
+                <span className="truncate">
+                  {activeClass ? `${activeClass.kode} — ${activeClass.nama}` : "Pilih Kelas"}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              </button>
+
+              {kelasMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-72 glass-panel backdrop-blur-2xl rounded-2xl shadow-xl border border-white/60 py-1.5 z-50 text-xs max-h-72 overflow-y-auto">
+                  {classes.length === 0 && (
+                    <p className="px-3.5 py-2 text-slate-600">Tidak ada kelas.</p>
+                  )}
+                  {classes.map((k) => (
+                    <button
+                      key={k.id}
+                      onClick={() => {
+                        setSelectedKelasId(k.id);
+                        setKelasMenuOpen(false);
+                      }}
+                      className={`w-full text-left px-3.5 py-2 hover:bg-white/40 font-medium transition-colors ${
+                        k.id === selectedKelasId ? "text-sky-900 font-bold bg-white/30" : "text-slate-700"
+                      }`}
+                    >
+                      <span className="font-bold">{k.kode}</span> — {k.nama}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <button
               onClick={() => setShowResetModal(true)}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold glass-pill hover:bg-white/60 text-slate-800 hover:text-slate-950 shadow-xs transition-all flex items-center gap-1.5"
+              disabled={isSaving}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold glass-pill hover:bg-white/60 text-slate-800 hover:text-slate-950 shadow-xs transition-all flex items-center gap-1.5 disabled:opacity-60"
             >
               <RotateCcw className="w-3.5 h-3.5 text-slate-600" />
               Reset ke default BAAK
@@ -233,13 +489,25 @@ export function PengaturanKuota() {
 
             <button
               onClick={handleSave}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-600 hover:to-sky-700 text-white shadow-md transition-all flex items-center gap-1.5"
+              disabled={isSaving || isLoading || !selectedKelasId}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-sky-500 to-sky-600 hover:from-sky-600 hover:to-sky-700 text-white shadow-md transition-all flex items-center gap-1.5 disabled:opacity-60"
             >
-              <Check className="w-4 h-4 text-white" />
+              {isSaving ? (
+                <Loader2 className="w-4 h-4 text-white animate-spin" />
+              ) : (
+                <Check className="w-4 h-4 text-white" />
+              )}
               Simpan Perubahan
             </button>
           </div>
         </div>
+
+        {updatedAt && (
+          <p className="text-[10px] text-slate-600 font-semibold relative z-10 -mt-2">
+            Terakhir diubah {new Date(updatedAt).toLocaleString("id-ID")}
+            {updatedBy ? ` oleh ${updatedBy}` : ""}
+          </p>
+        )}
 
         {/* 4 Metric Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 relative z-10">
@@ -262,7 +530,7 @@ export function PengaturanKuota() {
               </div>
             </div>
             <p className="text-[10px] text-slate-600 mt-3 leading-snug">
-              Standar regulasi BAAK kampus - Mahasiswa &lt;{minAttendancePercent}% dilarang mengikuti Ujian Akhir Semester
+              Mahasiswa &lt;{minAttendancePercent}% kehadiran tidak memenuhi syarat Ujian Akhir Semester
             </p>
           </div>
 
@@ -285,7 +553,7 @@ export function PengaturanKuota() {
               </div>
             </div>
             <p className="text-[10px] text-slate-600 mt-3 leading-snug">
-              0-{toleranceMinutes}m Hadir tepat, 16-30m terhitung 0.5x, dan &gt;30m terhitung Alpha otomatis di BAAK
+              0-{toleranceMinutes} menit terhitung hadir, lebih dari itu dicatat terlambat
             </p>
           </div>
 
@@ -308,7 +576,7 @@ export function PengaturanKuota() {
               </div>
             </div>
             <p className="text-[10px] text-slate-600 mt-3 leading-snug">
-              GPS radius perimeter Gedung B dikombinasikan dengan BLE Beacon Lab Komputer
+              Titik pusat {geofenceLat.toFixed(5)}, {geofenceLon.toFixed(5)}
             </p>
           </div>
 
@@ -324,12 +592,15 @@ export function PengaturanKuota() {
                 </div>
               </div>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-3xl font-black text-rose-600 leading-none">4</span>
+                <span className="text-3xl font-black text-rose-600 leading-none">
+                  {maxAlphaSessions}
+                </span>
                 <span className="text-xs font-bold text-rose-600">Sesi Perkuliahan</span>
               </div>
             </div>
             <p className="text-[10px] text-rose-700 font-medium mt-3 leading-snug">
-              Peringatan : Saat ini terdapat 2 mahasiswa telah mendekati batas kritis ketidakhadiran
+              Ambang {minAttendancePercent}% dari {simulation.sessions} sesi setara maksimal{" "}
+              {simulation.maxAlpha} sesi alpha
             </p>
           </div>
         </div>
@@ -375,7 +646,8 @@ export function PengaturanKuota() {
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-600 mt-0.5">
-                      Persentase minimal kehadiran fisik/daring yang diakui dari total 16 sesi perkuliahan
+                      Persentase minimal kehadiran yang diakui dari {simulation.sessions} sesi tercatat
+                      kelas ini
                     </p>
                   </div>
 
@@ -430,49 +702,36 @@ export function PengaturanKuota() {
                   Kebijakan Konversi Keterlambatan
                 </h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {/* Option 1 */}
-                  <label
-                    onClick={() => setConversionPolicy("2x_alpha")}
-                    className={`rounded-2xl p-3.5 border transition-all cursor-pointer flex items-start gap-3 ${conversionPolicy === "2x_alpha"
-                        ? "glass-inner border-sky-400/60 bg-sky-500/15 shadow-xs"
-                        : "glass-pill hover:bg-white/40 text-slate-700"
-                      }`}
-                  >
-                    <div className="mt-0.5">
-                      <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${conversionPolicy === "2x_alpha" ? "border-sky-600 bg-sky-600" : "border-slate-400"
-                        }`}>
-                        {conversionPolicy === "2x_alpha" && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-slate-900">2x Terlambat = 1x Alpha</p>
-                      <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                        Akumulasi dua kali keterlambatan di atas 15 menit langsung memotong kuota 1 sesi hadir.
-                      </p>
-                    </div>
-                  </label>
-
-                  {/* Option 2 */}
-                  <label
-                    onClick={() => setConversionPolicy("bertahap")}
-                    className={`rounded-2xl p-3.5 border transition-all cursor-pointer flex items-start gap-3 ${conversionPolicy === "bertahap"
-                        ? "glass-inner border-sky-400/60 bg-sky-500/15 shadow-xs"
-                        : "glass-pill hover:bg-white/40 text-slate-700"
-                      }`}
-                  >
-                    <div className="mt-0.5">
-                      <div className={`w-4 h-4 rounded-full border flex items-center justify-center ${conversionPolicy === "bertahap" ? "border-sky-600 bg-sky-600" : "border-slate-400"
-                        }`}>
-                        {conversionPolicy === "bertahap" && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                      </div>
-                    </div>
-                    <div>
-                      <p className="text-xs font-bold text-slate-900">Potongan Bertahap (0.5x)</p>
-                      <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                        Setiap keterlambatan dihitung 50% poin kehadiran tanpa langsung mengubah status menjadi alpha
-                      </p>
-                    </div>
-                  </label>
+                  {POLICY_OPTIONS.map((option) => {
+                    const active = conversionPolicy === option.value;
+                    return (
+                      <label
+                        key={option.value}
+                        onClick={() => setConversionPolicy(option.value)}
+                        className={`rounded-2xl p-3.5 border transition-all cursor-pointer flex items-start gap-3 ${
+                          active
+                            ? "glass-inner border-sky-400/60 bg-sky-500/15 shadow-xs"
+                            : "glass-pill hover:bg-white/40 text-slate-700"
+                        }`}
+                      >
+                        <div className="mt-0.5">
+                          <div
+                            className={`w-4 h-4 rounded-full border flex items-center justify-center ${
+                              active ? "border-sky-600 bg-sky-600" : "border-slate-400"
+                            }`}
+                          >
+                            {active && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
+                          </div>
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-slate-900">{option.title}</p>
+                          <p className="text-[11px] text-slate-600 mt-1 leading-snug">
+                            {option.description}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -489,6 +748,7 @@ export function PengaturanKuota() {
                   onChange={(e) => setToleranceMinutes(Number(e.target.value))}
                   className="text-xs font-semibold px-3 py-1.5 rounded-xl border border-white/80 bg-white/70 focus:outline-none focus:ring-2 focus:ring-sky-500 text-slate-800 cursor-pointer"
                 >
+                  <option value={0}>0 Menit</option>
                   <option value={10}>10 Menit</option>
                   <option value={15}>15 Menit (Default)</option>
                   <option value={20}>20 Menit</option>
@@ -510,24 +770,44 @@ export function PengaturanKuota() {
                     <span className="w-5 h-5 rounded-full bg-sky-500/20 text-sky-900 text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">
                       1
                     </span>
-                    <div>
-                      <p className="text-xs font-bold text-slate-900">Maksimal Pengajuan H-3</p>
+                    <div className="flex-1">
+                      <p className="text-xs font-bold text-slate-900">
+                        Batas Upload Bukti (Hari)
+                      </p>
                       <p className="text-[10px] text-slate-600 mt-0.5 leading-relaxed">
-                        Batas akhir upload bukti sakit/izin adalah 72 jam terhitung sejak sesi perkuliahan berakhir.
+                        Batas akhir upload bukti sakit/izin adalah {suratDokterMaxDays} x 24 jam sejak sesi berakhir.
                       </p>
                     </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={suratDokterMaxDays}
+                      onChange={(e) => setSuratDokterMaxDays(Number(e.target.value))}
+                      className="w-14 text-center text-xs font-bold px-2 py-1 rounded-lg border border-white/80 bg-white/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
                   </div>
 
                   <div className="glass-inner rounded-2xl p-3 flex items-start gap-3">
                     <span className="w-5 h-5 rounded-full bg-sky-500/20 text-sky-900 text-[10px] font-black flex items-center justify-center shrink-0 mt-0.5">
                       2
                     </span>
-                    <div>
-                      <p className="text-xs font-bold text-slate-900">Maksimal Pengajuan H-3</p>
+                    <div className="flex-1">
+                      <p className="text-xs font-bold text-slate-900">
+                        Maksimal Sesi Alpha
+                      </p>
                       <p className="text-[10px] text-slate-600 mt-0.5 leading-relaxed">
-                        Batas akhir upload bukti sakit/izin adalah 72 jam terhitung sejak sesi perkuliahan berakhir.
+                        Batas alpha sebelum status mahasiswa ditandai kritis oleh sistem.
                       </p>
                     </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={16}
+                      value={maxAlphaSessions}
+                      onChange={(e) => setMaxAlphaSessions(Number(e.target.value))}
+                      className="w-14 text-center text-xs font-bold px-2 py-1 rounded-lg border border-white/80 bg-white/70 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
                   </div>
                 </div>
               </div>
@@ -544,7 +824,8 @@ export function PengaturanKuota() {
                       Peringatan Kritis Mahasiswa (Sisa 1x Alpha)
                     </p>
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                      Kirim email & whatsApp blast otomatis ke mahasiswa saat absensi tersisa 1 sesi sebelum tidak bisa ikut UAS.
+                      Kirim notifikasi in-app ke mahasiswa saat sisa kuota alpha tinggal satu sesi sebelum
+                      tidak memenuhi syarat UAS.
                     </p>
                   </div>
                   <button
@@ -565,7 +846,7 @@ export function PengaturanKuota() {
                       Tembusan ke Dosen Wali & BAAK
                     </p>
                     <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
-                      Jika mahasiswa tidak hadir 3 sesi berturut - turut tanpa surat izin resmi yang valid
+                      Jika mahasiswa tidak hadir {maxAlphaSessions} sesi tanpa surat izin resmi yang valid.
                     </p>
                   </div>
                   <button
@@ -616,16 +897,19 @@ export function PengaturanKuota() {
                       <MapPin className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-slate-900">
-                        Lat -6.89042, Long 107.61031
+                      <p className="text-xs font-bold text-slate-900 font-mono">
+                        Lat {geofenceLat.toFixed(5)}, Long {geofenceLon.toFixed(5)}
                       </p>
                       <p className="text-[10px] text-slate-600">
-                        Ruang 207 Gedung B (Lab Mobile)
+                        {activeClass?.jadwals?.[0]?.ruangan ?? "Ruang kelas"} — {activeClass?.nama ?? "-"}
                       </p>
                     </div>
                   </div>
                   <button
-                    onClick={() => setShowCalibrationModal(true)}
+                    onClick={() => {
+                      setCalibrationError(null);
+                      setShowCalibrationModal(true);
+                    }}
                     className="text-[10px] font-bold text-sky-800 hover:text-sky-950 flex items-center gap-1 self-start hover:underline mt-1"
                   >
                     <Compass className="w-3 h-3" />
@@ -658,7 +942,7 @@ export function PengaturanKuota() {
                     ))}
                   </div>
                   <p className="text-[10px] text-slate-600 leading-snug">
-                    Disarankan 50m untuk mencakup seluruh sudut Lab 207 & koridor luar
+                    Radius ini dipakai server saat memvalidasi lokasi check-in mahasiswa.
                   </p>
                 </div>
               </div>
@@ -691,6 +975,9 @@ export function PengaturanKuota() {
                       </button>
                     ))}
                   </div>
+                  <p className="text-[10px] text-slate-600 mt-2 leading-snug">
+                    Server menerima token sampai {Math.max(60, qrInterval * 4)} detik setelah dibuat.
+                  </p>
                 </div>
 
                 {/* Device Fingerprinting */}
@@ -700,7 +987,7 @@ export function PengaturanKuota() {
                       Device Fingerprinting
                     </p>
                     <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
-                      Blokir 1 smartphone melakukan scan untuk &gt;1 mahasiswa dalam sesi yang sama
+                      Catat perangkat pemindai. Klien mobile belum mengirim deviceId, jadi belum memblokir otomatis.
                     </p>
                   </div>
                   <button
@@ -733,17 +1020,23 @@ export function PengaturanKuota() {
                     Batas saat ini ({minAttendancePercent}%)
                   </span>
                   <span className="text-xs font-black text-rose-600">
-                    {atRiskCount} Mahasiswa Terancam
+                    {simulation.currentCount} Mahasiswa Terancam
                   </span>
                 </div>
                 <div className="w-full bg-white/40 rounded-full h-1.5 overflow-hidden">
                   <div
                     className="bg-rose-500 h-1.5 rounded-full"
-                    style={{ width: `${(atRiskCount / 42) * 100}%` }}
+                    style={{
+                      width: `${
+                        simulation.totalStudents > 0
+                          ? (simulation.currentCount / simulation.totalStudents) * 100
+                          : 0
+                      }%`,
+                    }}
                   />
                 </div>
                 <p className="text-[10px] text-slate-600 mt-0.5">
-                  Mahasiswa: Yurii Kharlistov (73.3%), Yurii Kharlistov (71.0%)
+                  {simulation.names || "Tidak ada mahasiswa di bawah ambang."}
                 </p>
               </div>
 
@@ -751,21 +1044,23 @@ export function PengaturanKuota() {
               <div className="glass-panel border-rose-300/40 bg-rose-500/10 rounded-2xl p-3 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800">
-                    Jika dinaikkan 80%
+                    Jika dinaikkan {simulation.stricterThreshold}%
                   </span>
                   <span className="text-xs font-black text-rose-600">
-                    5 Mahasiswa
+                    {simulation.stricterCount} Mahasiswa
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-700 leading-snug">
-                  Tambahan 3 mahasiswa akan gugur syarat keikutsertaan Ujian Akhir Semester
+                  {simulation.stricterCount > simulation.currentCount
+                    ? `Tambahan ${simulation.stricterCount - simulation.currentCount} mahasiswa tidak memenuhi syarat UAS`
+                    : "Tidak ada tambahan mahasiswa yang gugur syarat UAS"}
                 </p>
               </div>
 
               {/* Info rekomendasi */}
               <div className="flex items-center gap-2 text-[11px] text-slate-700 font-semibold pt-1">
                 <CheckCircle2 className="w-4 h-4 text-sky-700 shrink-0" />
-                <span>Rekomendasi BAAK: Pertahankan 75.0%</span>
+                <span>Basis data: {simulation.sessions} sesi, {simulation.totalStudents} mahasiswa</span>
               </div>
             </div>
 
@@ -779,50 +1074,34 @@ export function PengaturanKuota() {
               </div>
 
               <div className="flex flex-col gap-3">
-                {/* Audit Item 1 */}
-                <div className="flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-xl bg-sky-500/20 text-sky-800 flex items-center justify-center shrink-0 mt-0.5">
-                    <Clock className="w-3.5 h-3.5" />
+                {audit.length === 0 && (
+                  <p className="text-[11px] text-slate-600">
+                    Belum ada perubahan tercatat untuk kelas ini.
+                  </p>
+                )}
+                {audit.slice(0, 3).map((entry) => (
+                  <div key={entry.id} className="flex items-start gap-3">
+                    <div className="w-7 h-7 rounded-xl bg-sky-500/20 text-sky-800 flex items-center justify-center shrink-0 mt-0.5">
+                      {entry.field === "deviceFingerprinting" ? (
+                        <Smartphone className="w-3.5 h-3.5" />
+                      ) : entry.field === "toleranceMinutes" ? (
+                        <Clock className="w-3.5 h-3.5" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 leading-tight">
+                        {AUDIT_FIELD_LABELS[entry.field] ?? entry.field}:{" "}
+                        {entry.oldValue ?? "-"} &gt; {entry.newValue ?? "-"}
+                      </p>
+                      <p className="text-[10px] text-slate-600 mt-0.5 leading-tight">
+                        {entry.actorName ?? "Sistem"} •{" "}
+                        {new Date(entry.createdAt).toLocaleString("id-ID")}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 leading-tight">
-                      Ubah Toleransi: 10m &gt; 15m
-                    </p>
-                    <p className="text-[10px] text-slate-600 mt-0.5 leading-tight">
-                      Dr. Ir Yurii Kharlistov, M.T. • 12 Mei 2026 • 09:14 WIB
-                    </p>
-                  </div>
-                </div>
-
-                {/* Audit Item 2 */}
-                <div className="flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-xl bg-sky-500/20 text-sky-800 flex items-center justify-center shrink-0 mt-0.5">
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 leading-tight">
-                      Sinkronisasi Jadwal BAAK
-                    </p>
-                    <p className="text-[10px] text-slate-600 mt-0.5 leading-tight">
-                      Dr. Ir Yurii Kharlistov, M.T. • 12 Mei 2026 • 09:14 WIB
-                    </p>
-                  </div>
-                </div>
-
-                {/* Audit Item 3 */}
-                <div className="flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-xl bg-sky-500/20 text-sky-800 flex items-center justify-center shrink-0 mt-0.5">
-                    <Smartphone className="w-3.5 h-3.5" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-bold text-slate-900 leading-tight">
-                      Aktivasi Multi-Device Fingerprint
-                    </p>
-                    <p className="text-[10px] text-slate-600 mt-0.5 leading-tight">
-                      12 Mei 2026 • 09:14 WIB
-                    </p>
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
 
@@ -838,24 +1117,6 @@ export function PengaturanKuota() {
               <p className="text-[11px] text-slate-600 leading-relaxed">
                 Pedoman Standar Operasional Prosedur (SOP) Absensi & Ketentuan Kehadiran Mahasiswa No. 044/BAAK/2024
               </p>
-
-              {/* Download pdf */}
-              <a
-                href="#download-pedoman"
-                onClick={(e) => {
-                  e.preventDefault();
-                  triggerToast("Mengunduh Pedoman_Presensi_2024.pdf (2.4 MB)...");
-                }}
-                className="glass-inner hover:bg-white/40 rounded-xl p-2.5 flex items-center gap-2.5 transition-all text-xs font-bold text-slate-800"
-              >
-                <div className="w-6 h-6 rounded bg-rose-500 text-white flex items-center justify-center text-[9px] font-black shrink-0 shadow-xs">
-                  PDF
-                </div>
-                <div className="min-w-0 flex-1 truncate">
-                  <p className="truncate text-xs">Pedoman_Presensi_2024.pdf</p>
-                  <p className="text-[10px] text-slate-500 font-normal">PDF 2.4 MB</p>
-                </div>
-              </a>
 
               <button
                 onClick={() => setShowHelpdeskModal(true)}
@@ -890,7 +1151,9 @@ export function PengaturanKuota() {
               <div className="text-center">
                 <h3 className="font-bold text-slate-900 text-base">Reset Pengaturan ke Default?</h3>
                 <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  Semua konfigurasi kuota, radius geofence, dan toleransi keterlambatan akan dikembalikan ke standar baku BAAK (75% kuota, 15m toleransi, 50m radius).
+                  Semua konfigurasi kuota, radius geofence, dan toleransi keterlambatan kelas{" "}
+                  {activeClass?.nama ?? "ini"} dikembalikan ke standar baku BAAK (75% ambang, 15 menit
+                  toleransi, 100 m radius).
                 </p>
               </div>
               <div className="flex gap-2">
@@ -902,8 +1165,10 @@ export function PengaturanKuota() {
                 </button>
                 <button
                   onClick={handleResetToDefault}
-                  className="flex-1 py-2 text-xs bg-sky-600 text-white rounded-xl hover:bg-sky-700 font-bold transition-all shadow-md"
+                  disabled={isSaving}
+                  className="flex-1 py-2 text-xs bg-sky-600 text-white rounded-xl hover:bg-sky-700 font-bold transition-all shadow-md disabled:opacity-60 flex items-center justify-center gap-1.5"
                 >
+                  {isSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Ya, Reset
                 </button>
               </div>
@@ -934,7 +1199,9 @@ export function PengaturanKuota() {
                   </div>
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm">Kalibrasi Titik Koordinat GPS</h3>
-                    <p className="text-[11px] text-slate-600">Ruang 207 Gedung B (Lab Mobile)</p>
+                    <p className="text-[11px] text-slate-600">
+                      {activeClass ? `${activeClass.nama} (${activeClass.kode})` : "Pilih kelas"}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -946,14 +1213,18 @@ export function PengaturanKuota() {
               </div>
 
               <div className="p-4 glass-inner rounded-2xl text-xs flex flex-col gap-2">
-                <p className="font-bold text-slate-900">Koordinat Saat Ini:</p>
+                <p className="font-bold text-slate-900">Koordinat Tersimpan:</p>
                 <div className="flex items-center justify-between bg-white/60 p-2.5 rounded-xl border border-white/80 font-mono text-[11px] text-slate-800">
-                  <span>Latitude: -6.89042</span>
-                  <span>Longitude: 107.61031</span>
+                  <span>Latitude: {geofenceLat.toFixed(7)}</span>
+                  <span>Longitude: {geofenceLon.toFixed(7)}</span>
                 </div>
                 <p className="text-[10px] text-slate-600">
-                  Pastikan perangkat Anda berada di tengah ruangan laboratorium saat menekan kalibrasi untuk akurasi tertinggi.
+                  Tekan tombol di bawah untuk mengambil koordinat dari GPS perangkat ini. Nilai baru
+                  berlaku setelah Anda menekan Simpan Perubahan.
                 </p>
+                {calibrationError && (
+                  <p className="text-[10px] font-bold text-rose-700">{calibrationError}</p>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-300/40">
@@ -1015,9 +1286,9 @@ export function PengaturanKuota() {
                   Untuk permohonan perubahan kuota khusus di luar kewenangan fakultas atau pembatalan status alpha mahasiswa yang keliru, hubungi:
                 </p>
                 <div className="p-3 glass-inner rounded-xl space-y-1 text-slate-800 font-medium">
-                  <p>📞 Hotline BAAK: (0341) 551-611 ext 204</p>
-                  <p>✉️ Email: baak-presensi@ub.ac.id</p>
-                  <p>🏢 Lokasi: Gedung Rektorat Lt. 2 Sayap Timur</p>
+                  <p>✉️ Email: satpamo@gmail.com</p>
+                  <p>🏢 Lokasi: Gedung Rektoratr Lt. 2, Bagian Akademik</p>
+                  <p>🕘 Jam layanan: Senin–Jumat, 08.00–15.00</p>
                 </div>
               </div>
 

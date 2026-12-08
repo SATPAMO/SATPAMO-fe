@@ -19,6 +19,7 @@ import {
   type KelasDetail as KelasDetailType,
   type HariType,
   type EnrolledMahasiswa,
+  type JadwalItem,
   type LatestAttendanceRecord
 } from "../lib/api";
 
@@ -86,6 +87,8 @@ export function KelasDetail() {
   }, [id]);
 
   useEffect(() => {
+    // fetchDetail hanya mengubah state setelah await, bukan saat render sinkron.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchDetail();
   }, [fetchDetail]);
 
@@ -381,8 +384,8 @@ export function KelasDetail() {
   }
 
   // Mahasiswa list (handling both mahasiswa and mahasiswaList)
-  const mahasiswas: EnrolledMahasiswa[] = (kelas.mahasiswa || (kelas as any).mahasiswaList || []) as EnrolledMahasiswa[];
-  const jadwals = (kelas.jadwal || (kelas as any).jadwals || []) as any[];
+  const mahasiswas: EnrolledMahasiswa[] = kelas.mahasiswa || kelas.mahasiswaList || [];
+  const jadwals: JadwalItem[] = kelas.jadwal || kelas.jadwals || [];
   const latestAtt = kelas.latestAttendance;
 
   const filteredMahasiswas = mahasiswas.filter(
@@ -864,7 +867,7 @@ export function KelasDetail() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {jadwals.length > 0 ? (
-                jadwals.map((j: any) => (
+                jadwals.map((j) => (
                   <div
                     key={j.id}
                     className="p-5 glass-panel glass-card-interactive rounded-3xl space-y-3 flex flex-col justify-between"

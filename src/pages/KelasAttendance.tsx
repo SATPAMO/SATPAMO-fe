@@ -73,9 +73,11 @@ export function KelasAttendance() {
     } finally {
       setLoading(false);
     }
-  }, [id, pertemuanKe, date]);
+  }, [id, date]);
 
   useEffect(() => {
+    // fetchAttendance hanya mengubah state setelah await, bukan saat render sinkron.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchAttendance();
   }, [fetchAttendance]);
 

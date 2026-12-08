@@ -22,29 +22,71 @@ import {
   CheckCircle2,
   X,
   FileSpreadsheet,
-  FileText,
   Loader2
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import {
   kelasApi,
   attendanceApi,
+  notificationApi,
   type KelasItem,
-  type AttendanceRecord,
+  type KelasStatistik,
+  type StatistikSession,
 } from "../lib/api";
 import { TopHeaderBar } from "../components/TopHeaderBar";
 import { AccountAvatar } from "../components/AccountAvatar";
-import { formatLocationLabel } from "../lib/formatters";
+import { findActiveSessionToday, getActiveLocationLabel, getInitials } from "../lib/formatters";
 
-interface AtRiskStudent {
+type SessionRange = "all" | "first" | "second" | "atRisk";
+
+interface AtRiskRow {
   id: string;
   name: string;
   nim: string;
   attendanceSession: string;
   alphaInfo: string;
   percentage: number;
-  riskStatus: "kritis" | "waspada" | "aman";
+  riskStatus: "kritis" | "waspada";
   riskLabel: string;
+  absentRecordIds: string[];
+}
+
+const RANGE_OPTIONS: { value: SessionRange; label: string }[] = [
+  { value: "all", label: "Semua Sesi (Kumulatif)" },
+  { value: "first", label: "5 Sesi Pertama" },
+  { value: "second", label: "5 Sesi Berikutnya" },
+  { value: "atRisk", label: "Sesi di Bawah Ambang" },
+];
+
+const STATUS_COLORS: Record<string, string> = {
+  PRESENT: "bg-sky-500",
+  LATE: "bg-amber-400",
+  IZIN: "bg-slate-700",
+  SAKIT: "bg-violet-500",
+  ABSENT: "bg-rose-500",
+};
+
+function buildCsv(rows: (string | number)[][]): string {
+  return rows
+    .map((row) =>
+      row
+        .map((cell) => {
+          const text = String(cell ?? "");
+          return /[",\n;]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+        })
+        .join(",")
+    )
+    .join("\r\n");
+}
+
+function downloadCsv(filename: string, rows: (string | number)[][]) {
+  const blob = new Blob([`\ufeff${buildCsv(rows)}`], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export function StatistikKelas() {
@@ -53,51 +95,54 @@ export function StatistikKelas() {
 
   // Backend data
   const [classes, setClasses] = useState<KelasItem[]>([]);
-  const [allAttendance, setAllAttendance] = useState<AttendanceRecord[]>([]);
+  const [selectedKelasId, setSelectedKelasId] = useState<string>("");
+  const [statistik, setStatistik] = useState<KelasStatistik | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
   // State
-  const [selectedFilter, setSelectedFilter] = useState("Sesi 1 s/d 10 (Kumulatif)");
-  const [showFilterDropdown, setShowFilterDropdown] = useState(false);
-  const [showDownloadDropdown, setShowDownloadDropdown] = useState(false);
+  const [selectedRange, setSelectedRange] = useState<SessionRange>("all");
+  const [activeDropdown, setActiveDropdown] = useState<"filter" | "download" | "kelas" | null>(null);
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest("[data-dropdown]")) {
+        setActiveDropdown(null);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Modals
   const [showWarningBaakModal, setShowWarningBaakModal] = useState(false);
-  const [showSp1Modal, setShowSp1Modal] = useState<AtRiskStudent | null>(null);
-  const [showDispensasiModal, setShowDispensasiModal] = useState<AtRiskStudent | null>(null);
+  const [showSp1Modal, setShowSp1Modal] = useState<AtRiskRow | null>(null);
+  const [showDispensasiModal, setShowDispensasiModal] = useState<AtRiskRow | null>(null);
+  const [dispensasiReason, setDispensasiReason] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [showBapModal, setShowBapModal] = useState(false);
-  const [showSendBaakModal, setShowSendBaakModal] = useState(false);
   const [showGuidanceModal, setShowGuidanceModal] = useState(false);
 
-  const fetchData = useCallback(async () => {
-    try {
-      const [kelasRes, attRes] = await Promise.all([
-        kelasApi.getAll(),
-        attendanceApi.getAll({ all: "true", limit: 1000 }),
-      ]);
-      if (kelasRes.data) setClasses(kelasRes.data);
-      if (attRes.data) setAllAttendance(attRes.data);
-    } catch {
-      // silently fail, keep existing data
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
+  // Kelas milik dosen; default ke kelas yang punya jadwal hari ini.
   useEffect(() => {
     let ignore = false;
     const load = async () => {
       try {
-        const [kelasRes, attRes] = await Promise.all([
-          kelasApi.getAll(),
-          attendanceApi.getAll({ all: "true", limit: 1000 }),
-        ]);
+        const res = await kelasApi.getAll();
         if (ignore) return;
-        if (kelasRes.data) setClasses(kelasRes.data);
-        if (attRes.data) setAllAttendance(attRes.data);
-      } finally {
-        if (!ignore) setIsLoading(false);
+        const list = res.data || [];
+        setClasses(list);
+        if (list.length > 0) {
+          const todayClass = findActiveSessionToday(list)?.kelas ?? list[0];
+          setSelectedKelasId((prev) => (prev && list.some((k) => k.id === prev) ? prev : todayClass.id));
+        }
+      } catch {
+        if (!ignore) setLoadError("Gagal memuat daftar kelas.");
       }
     };
     load();
@@ -106,206 +151,160 @@ export function StatistikKelas() {
     };
   }, []);
 
-  const HARI_MAP = ["MINGGU", "SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU"] as const;
-  const todayDayName = HARI_MAP[new Date().getDay()];
-
-  const activeTodayClass = useMemo(() => {
-    for (const k of classes) {
-      const jadwals = k.jadwals || k.jadwal || [];
-      if (jadwals.some((j) => j.hari?.toUpperCase() === todayDayName)) {
-        return k;
+  const loadStatistik = useCallback(async (kelasId: string, silent = false) => {
+    if (!kelasId) return;
+    if (!silent) setIsLoading(true);
+    try {
+      const res = await kelasApi.getStatistik(kelasId);
+      if (res.data) {
+        setStatistik(res.data);
+        setLoadError(null);
+        setLastSyncedAt(new Date());
       }
+    } catch {
+      setStatistik(null);
+      setLoadError("Gagal memuat statistik kelas. Coba segarkan data.");
+    } finally {
+      setIsLoading(false);
+      setIsRefreshing(false);
     }
-    return null;
-  }, [classes, todayDayName]);
+  }, []);
 
-  const activeClass = activeTodayClass || (classes.length > 0 ? classes[0] : null);
-  const totalMahasiswa = activeClass?.totalMahasiswa ?? activeClass?._count?.mahasiswas ?? 42;
+  useEffect(() => {
+    // loadStatistik baru mengubah state setelah await, bukan saat render sinkron.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadStatistik(selectedKelasId);
+  }, [selectedKelasId, loadStatistik]);
 
-  const stats = useMemo(() => {
-    if (allAttendance.length === 0) {
-      return {
-        avgRate: 92.5,
-        onTimeRate: 88.5,
-        totalIzin: 14,
-        atRiskCount: 2,
-        presentCount: 33,
-        lateCount: 6,
-        izinCount: 2,
-        absentCount: 1,
-        locationValidRate: 99.1,
-      };
-    }
+  const activeClass = classes.find((k) => k.id === selectedKelasId) || null;
+  const minPercent = statistik?.pengaturan.minAttendancePercent ?? 75;
+  const toleranceMinutes = statistik?.pengaturan.toleranceMinutes ?? 15;
+  const geofenceRadius = statistik?.pengaturan.geofenceRadius ?? 0;
+  const totalMahasiswa = statistik?.summary.totalStudents ?? activeClass?._count?.mahasiswas ?? 0;
 
-    const total = allAttendance.length;
-    const present = allAttendance.filter((a) => a.status === "PRESENT").length;
-    const late = allAttendance.filter((a) => a.status === "LATE").length;
-    const izin = allAttendance.filter((a) => a.status === "IZIN").length;
-    const absent = allAttendance.filter((a) => a.status === "ABSENT").length;
+  const sessions = useMemo(() => statistik?.sessions ?? [], [statistik]);
 
-    const avgRate = total > 0 ? ((present + late) / total) * 100 : 0;
-    const onTimeRate = total > 0 ? (present / total) * 100 : 0;
+  // Bobot sesi terlambat mengikuti kebijakan konversi kelas (ALPHA = 2x telat menghanguskan 1 sesi).
+  const lateCredit = useMemo(() => {
+    const policy = statistik?.pengaturan.lateConversionPolicy ?? "MANUAL";
+    return (late: number): number => {
+      if (policy === "ALPHA") return Math.ceil(late / 2);
+      if (policy === "TOLERANSI") return late * 0.5;
+      return late;
+    };
+  }, [statistik]);
 
-    const locationValid = allAttendance.filter((a) => a.isLocationValid === true).length;
-    const locationChecked = allAttendance.filter((a) => a.isLocationValid !== undefined && a.isLocationValid !== null).length;
-    const locationValidRate = locationChecked > 0 ? (locationValid / locationChecked) * 100 : 99.1;
+  const visibleSessions = useMemo<StatistikSession[]>(() => {
+    if (selectedRange === "first") return sessions.slice(0, 5);
+    if (selectedRange === "second") return sessions.slice(5, 10);
+    if (selectedRange === "atRisk") return sessions.filter((s) => s.percent < minPercent);
+    return sessions;
+  }, [sessions, selectedRange, minPercent]);
 
-    const studentMap = new Map<string, { present: number; late: number; total: number; absent: number; izin: number; name: string; nim: string }>();
-    for (const att of allAttendance) {
-      const key = att.mahasiswaId || att.nim;
-      if (!studentMap.has(key)) {
-        studentMap.set(key, { present: 0, late: 0, total: 0, absent: 0, izin: 0, name: att.name, nim: att.nim });
-      }
-      const s = studentMap.get(key)!;
-      s.total++;
-      if (att.status === "PRESENT") s.present++;
-      else if (att.status === "LATE") s.late++;
-      else if (att.status === "ABSENT") s.absent++;
-      else if (att.status === "IZIN") s.izin++;
-    }
-
-    let atRiskCount = 0;
-    studentMap.forEach((s) => {
-      const rate = s.total > 0 ? ((s.present + s.late) / s.total) * 100 : 0;
-      if (rate < 75) atRiskCount++;
-    });
+  const rangeStats = useMemo(() => {
+    const total = visibleSessions.reduce((sum, s) => sum + s.total, 0);
+    const present = visibleSessions.reduce((sum, s) => sum + s.present, 0);
+    const izin = visibleSessions.reduce((sum, s) => sum + s.izin, 0);
+    const sakit = visibleSessions.reduce((sum, s) => sum + s.sakit, 0);
+    const absent = visibleSessions.reduce((sum, s) => sum + s.absent, 0);
+    const late = visibleSessions.reduce((sum, s) => sum + s.late, 0);
+    const attended = present + lateCredit(late);
+    const first = visibleSessions[0];
+    const last = visibleSessions[visibleSessions.length - 1];
 
     return {
-      avgRate: Math.round(avgRate * 10) / 10,
-      onTimeRate: Math.round(onTimeRate * 10) / 10,
-      totalIzin: izin,
-      atRiskCount,
-      presentCount: present,
-      lateCount: late,
-      izinCount: izin,
-      absentCount: absent,
-      locationValidRate: Math.round(locationValidRate * 10) / 10,
+      total,
+      attended,
+      present,
+      late,
+      izin,
+      sakit,
+      absent,
+      rate: total > 0 ? Math.round((attended / total) * 1000) / 10 : 0,
+      onTimeRate: total > 0 ? Math.round((present / total) * 1000) / 10 : 0,
+      delta: first && last ? Math.round((last.percent - first.percent) * 10) / 10 : 0,
     };
-  }, [allAttendance]);
+  }, [visibleSessions, lateCredit]);
 
-  const atRiskStudents = useMemo<AtRiskStudent[]>(() => {
-    if (allAttendance.length === 0) return [];
+  const distributionRows = useMemo(() => {
+    const counts: Record<string, number> = {
+      PRESENT: rangeStats.present,
+      LATE: rangeStats.late,
+      IZIN: rangeStats.izin,
+      SAKIT: rangeStats.sakit,
+      ABSENT: rangeStats.absent,
+    };
+    const labels: Record<string, string> = {
+      PRESENT: "Hadir Tepat Waktu",
+      LATE: "Terlambat",
+      IZIN: "Izin",
+      SAKIT: "Sakit",
+      ABSENT: "Tanpa Keterangan",
+    };
+    return (["PRESENT", "LATE", "IZIN", "SAKIT", "ABSENT"] as const).map((status) => ({
+      status,
+      label: labels[status],
+      count: counts[status],
+      percent: rangeStats.total > 0 ? Math.round((counts[status] / rangeStats.total) * 1000) / 10 : 0,
+    }));
+  }, [rangeStats]);
 
-    const studentMap = new Map<string, { present: number; late: number; total: number; absent: number; izin: number; name: string; nim: string }>();
-    for (const att of allAttendance) {
-      const key = att.mahasiswaId || att.nim;
-      if (!studentMap.has(key)) {
-        studentMap.set(key, { present: 0, late: 0, total: 0, absent: 0, izin: 0, name: att.name, nim: att.nim });
-      }
-      const s = studentMap.get(key)!;
-      s.total++;
-      if (att.status === "PRESENT") s.present++;
-      else if (att.status === "LATE") s.late++;
-      else if (att.status === "ABSENT") s.absent++;
-      else if (att.status === "IZIN") s.izin++;
-    }
+  const atRiskRows = useMemo<AtRiskRow[]>(() => {
+    const students = statistik?.students ?? [];
+    return students
+      .filter((s) => s.atRisk && s.total > 0)
+      .map((s) => {
+        const details: string[] = [];
+        if (s.absent > 0) details.push(`${s.absent} Alpa`);
+        if (s.izin > 0) details.push(`${s.izin} Izin`);
+        if (s.sakit > 0) details.push(`${s.sakit} Sakit`);
+        if (s.late > 0) details.push(`${s.late} Telat`);
 
-    const result: AtRiskStudent[] = [];
-    let idx = 0;
-    studentMap.forEach((s) => {
-      const rate = s.total > 0 ? ((s.present + s.late) / s.total) * 100 : 0;
-      if (rate <= 80) {
-        idx++;
-        const attended = s.present + s.late;
-        const alphaArr: string[] = [];
-        if (s.absent > 0) alphaArr.push(`${s.absent} Alpha`);
-        if (s.izin > 0) alphaArr.push(`${s.izin} Izin`);
-        if (s.late > 0) alphaArr.push(`${s.late} Telat`);
-
-        let riskStatus: "kritis" | "waspada" | "aman";
-        let riskLabel: string;
-        if (rate < 75) {
-          riskStatus = "kritis";
-          riskLabel = "Kritis (Wajib Konseling / Tugas)";
-        } else if (rate === 75) {
-          riskStatus = "waspada";
-          riskLabel = "Waspada (Batas Minimal)";
-        } else {
-          riskStatus = "aman";
-          riskLabel = "Cukup Aman";
-        }
-
-        result.push({
-          id: String(idx),
+        const critical = s.percent < minPercent - 10;
+        return {
+          id: s.id,
           name: s.name,
           nim: s.nim,
-          attendanceSession: `${attended}/${s.total} Sesi`,
-          alphaInfo: alphaArr.join(", ") || "-",
-          percentage: Math.round(rate * 10) / 10,
-          riskStatus,
-          riskLabel,
-        });
-      }
-    });
+          attendanceSession: `${s.attended}/${s.total} Sesi`,
+          alphaInfo: details.join(", ") || "-",
+          percentage: s.percent,
+          riskStatus: critical ? ("kritis" as const) : ("waspada" as const),
+          riskLabel: critical ? "Kritis (Wajib Konseling)" : "Waspada (Di Bawah Ambang)",
+          absentRecordIds: s.absentRecordIds,
+        };
+      })
+      .sort((a, b) => a.percentage - b.percentage);
+  }, [statistik, minPercent]);
 
-    result.sort((a, b) => a.percentage - b.percentage);
-    return result;
-  }, [allAttendance]);
+  const perfectStudents = useMemo(
+    () => (statistik?.students ?? []).filter((s) => s.total > 0 && s.absent === 0 && s.percent === 100),
+    [statistik]
+  );
 
-  const trendData = useMemo(() => {
-    if (allAttendance.length === 0) {
-      return [
-        { session: "S1", rate: 100, isUts: false },
-        { session: "S2", rate: 97.6, isUts: false },
-        { session: "S3", rate: 97.6, isUts: false },
-        { session: "S4", rate: 97.6, isUts: false },
-        { session: "S5", rate: 97.6, isUts: false },
-        { session: "S6", rate: 97.6, isUts: false },
-        { session: "S7", rate: 97.6, isUts: false },
-        { session: "S8", rate: 100, isUts: true },
-        { session: "S9", rate: 97.6, isUts: false },
-        { session: "S10", rate: 97.6, isUts: false },
-      ];
-    }
+  const insight = useMemo(() => {
+    const students = (statistik?.students ?? []).filter((s) => s.total > 0);
+    const above = students.filter((s) => s.percent >= minPercent);
+    const below = students.filter((s) => s.percent < minPercent);
+    const avg = (rows: typeof students, key: "percent" | "onTimePercent") =>
+      rows.length > 0
+        ? Math.round((rows.reduce((sum, row) => sum + row[key], 0) / rows.length) * 10) / 10
+        : 0;
 
-    const dateSet = new Set(allAttendance.map((a) => a.date.split("T")[0]));
-    const sortedDates = Array.from(dateSet).sort();
-    const maxSessions = Math.min(sortedDates.length, 10);
+    return {
+      aboveCount: above.length,
+      belowCount: below.length,
+      aboveAvg: avg(above, "percent"),
+      belowAvg: avg(below, "percent"),
+      aboveOnTime: avg(above, "onTimePercent"),
+      belowOnTime: avg(below, "onTimePercent"),
+    };
+  }, [statistik, minPercent]);
 
-    return sortedDates.slice(0, maxSessions).map((date, idx) => {
-      const dayRecords = allAttendance.filter((a) => a.date.split("T")[0] === date);
-      const total = dayRecords.length;
-      const hadirLate = dayRecords.filter((a) => a.status === "PRESENT" || a.status === "LATE").length;
-      const rate = total > 0 ? Math.round(((hadirLate / total) * 100) * 10) / 10 : 0;
-      return {
-        session: `S${idx + 1}`,
-        rate,
-        isUts: idx === 7,
-      };
-    });
-  }, [allAttendance]);
+  const locationLabel = getActiveLocationLabel(classes);
 
-  const distribusi = useMemo(() => {
-    const total = allAttendance.length || 1;
-    const presentPct = Math.round((stats.presentCount / total) * 1000) / 10;
-    const latePct = Math.round((stats.lateCount / total) * 1000) / 10;
-    const izinPct = Math.round((stats.izinCount / total) * 1000) / 10;
-    const absentPct = Math.round((stats.absentCount / total) * 1000) / 10;
-    return { presentPct, latePct, izinPct, absentPct };
-  }, [allAttendance.length, stats]);
-
-  const perfectStudentCount = useMemo(() => {
-    if (allAttendance.length === 0) return 18;
-    const studentMap = new Map<string, boolean>();
-    for (const att of allAttendance) {
-      const key = att.mahasiswaId || att.nim;
-      if (!studentMap.has(key)) studentMap.set(key, true);
-      if (att.status !== "PRESENT") studentMap.set(key, false);
-    }
-    let count = 0;
-    studentMap.forEach((perfect) => { if (perfect) count++; });
-    return count;
-  }, [allAttendance]);
-
-  const locationLabel = activeClass
-    ? formatLocationLabel(
-        activeClass.jadwals?.[0]?.ruangan ??
-          activeClass.jadwal?.[0]?.ruangan ??
-          "Ruang",
-        activeClass.nama,
-        activeClass.kode
-      )
-    : null;
+  const syncedLabel = lastSyncedAt
+    ? lastSyncedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
+    : "--:--";
 
   const navItems = [
     { icon: <Radio className="w-4 h-4" />, label: "Live Monitoring", active: false, path: "/" },
@@ -318,6 +317,149 @@ export function StatistikKelas() {
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  const handleExportRekap = () => {
+    const rows: (string | number)[][] = [
+      ["NIM", "Nama", "Total Sesi", "Hadir", "Terlambat", "Izin", "Sakit", "Alpa", "Persentase Kehadiran", "Status"],
+    ];
+    for (const student of statistik?.students ?? []) {
+      rows.push([
+        student.nim,
+        student.name,
+        student.total,
+        student.present,
+        student.late,
+        student.izin,
+        student.sakit,
+        student.absent,
+        `${student.percent}%`,
+        student.total === 0 ? "BELUM ADA DATA" : student.atRisk ? "AT-RISK" : "AMAN",
+      ]);
+    }
+    downloadCsv(
+      `Rekap_Presensi_${activeClass?.kode ?? "Kelas"}_${new Date().toISOString().slice(0, 10)}.csv`,
+      rows
+    );
+    triggerToast("Rekap per mahasiswa diunduh (CSV).");
+  };
+
+  const handleExportSesi = () => {
+    const rows: (string | number)[][] = [
+      ["Sesi", "Tanggal", "Pertemuan", "Hadir", "Terlambat", "Izin", "Sakit", "Alpa", "Total", "Persentase"],
+    ];
+    for (const session of sessions) {
+      rows.push([
+        `S${session.urutan}`,
+        session.date,
+        session.pertemuanKe ?? "-",
+        session.present,
+        session.late,
+        session.izin,
+        session.sakit,
+        session.absent,
+        session.total,
+        `${session.percent}%`,
+      ]);
+    }
+    downloadCsv(
+      `Rekap_Sesi_${activeClass?.kode ?? "Kelas"}_${new Date().toISOString().slice(0, 10)}.csv`,
+      rows
+    );
+    triggerToast("Rekap per sesi diunduh (CSV).");
+  };
+
+  const sendNotification = async (
+    student: AtRiskRow,
+    kind: "SP1" | "WARNING"
+  ): Promise<void> => {
+    if (!activeClass) return;
+    const title =
+      kind === "SP1"
+        ? `Surat Peringatan 1 (SP-1) — ${activeClass.nama}`
+        : `Peringatan Kehadiran — ${activeClass.nama}`;
+    const body =
+      kind === "SP1"
+        ? `Kehadiran Anda ${student.percentage}% (${student.attendanceSession}) di kelas ${activeClass.nama} berada di bawah ambang ${minPercent}%. SP-1 diterbitkan; segera hubungi dosen pembimbing akademik.`
+        : `Kehadiran Anda ${student.percentage}% (${student.attendanceSession}) di kelas ${activeClass.nama} berada di bawah ambang ${minPercent}%. Mohon tingkatkan kehadiran pada sesi berikutnya.`;
+
+    await notificationApi.send({
+      mahasiswaId: student.id,
+      kelasId: activeClass.id,
+      title,
+      body,
+      categoryTag: kind === "SP1" ? "SURAT PERINGATAN" : "PERINGATAN KEHADIRAN",
+      type: "DOSEN",
+      roomLocation: activeClass.jadwals?.[0]?.ruangan ?? undefined,
+    });
+  };
+
+  const handleSendSp1 = async () => {
+    if (!showSp1Modal) return;
+    setIsSubmitting(true);
+    try {
+      await sendNotification(showSp1Modal, "SP1");
+      triggerToast(`SP-1 terkirim ke ${showSp1Modal.name}.`);
+      setShowSp1Modal(null);
+    } catch {
+      triggerToast("Gagal mengirim SP-1. Coba lagi.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSendBaakWarning = async () => {
+    if (!activeClass) return;
+    setIsSubmitting(true);
+    try {
+      if (atRiskRows.length === 0) {
+        triggerToast("Tidak ada mahasiswa at-risk untuk diperingatkan.");
+        setShowWarningBaakModal(false);
+        return;
+      }
+      const results = await Promise.allSettled(
+        atRiskRows.map((student) => sendNotification(student, "WARNING"))
+      );
+      const sent = results.filter((r) => r.status === "fulfilled").length;
+      triggerToast(`${sent} peringatan terkirim ke mahasiswa at-risk.`);
+      setShowWarningBaakModal(false);
+    } catch {
+      triggerToast("Gagal mengirim peringatan massal.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleApplyDispensasi = async () => {
+    if (!showDispensasiModal) return;
+    const student = showDispensasiModal;
+    if (student.absentRecordIds.length === 0) {
+      triggerToast("Mahasiswa ini tidak punya catatan alpa untuk didispensasi.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const reason = dispensasiReason.trim() || "Dispensasi dosen";
+      await Promise.all(
+        student.absentRecordIds.map((recordId) =>
+          attendanceApi.update(recordId, {
+            status: "IZIN",
+            notes: `[DISPENSASI] ${reason}`,
+          })
+        )
+      );
+      await loadStatistik(selectedKelasId, true);
+      triggerToast(
+        `${student.absentRecordIds.length} catatan alpa ${student.name} diubah menjadi izin.`
+      );
+      setShowDispensasiModal(null);
+      setDispensasiReason("");
+    } catch {
+      triggerToast("Gagal menyimpan dispensasi.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -367,9 +509,11 @@ export function StatistikKelas() {
           <AccountAvatar />
           <div className="min-w-0">
             <p className="text-slate-900 text-xs font-black leading-tight truncate">
-              {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
+              {dosen?.username ?? "Dosen"}
             </p>
-            <p className="text-slate-500 text-[10px] font-bold truncate">NIP: 123456789098761</p>
+            <p className="text-slate-500 text-[10px] font-bold truncate">
+              {dosen?.email ?? "-"}
+            </p>
           </div>
         </div>
 
@@ -426,57 +570,89 @@ export function StatistikKelas() {
         <TopHeaderBar
           className="relative z-10"
           locationLabel={locationLabel}
+          isRefreshing={isRefreshing}
           onRefresh={() => {
+            setIsRefreshing(true);
             triggerToast("Menyegarkan data statistik kelas...");
-            fetchData();
+            loadStatistik(selectedKelasId, true);
           }}
           refreshTitle="Refresh Data Statistik"
         />
 
         {/* Top Info Bar & Filter Controls */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 relative z-10">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 relative z-[100]">
           {/* Left Info Badges */}
           <div className="flex items-center flex-wrap gap-2.5">
             <span className="bg-sky-500 text-white text-[11px] font-bold px-3 py-1 rounded-full shadow-sm">
-              SEMESTER GANJIL 2025/2026
+              SEMESTER GANJIL 2026/2027
             </span>
             <span className="text-slate-800 text-[11px] font-semibold flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              Sinkronisasi BAAK: Hari ini, 09:40 WIB
+              Sinkronisasi BAAK: {lastSyncedAt ? `Hari ini, ${syncedLabel} WIB` : "Belum tersinkron"}
             </span>
           </div>
 
           {/* Right Action Controls */}
           <div className="flex items-center flex-wrap gap-2.5 relative">
-            {/* Filter Dropdown */}
-            <div className="relative">
+            {/* Class Dropdown */}
+            <div className="relative" data-dropdown>
               <button
-                onClick={() => setShowFilterDropdown(!showFilterDropdown)}
+                onClick={() => setActiveDropdown(activeDropdown === "kelas" ? null : "kelas")}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold glass-pill hover:bg-white/60 text-slate-800 hover:text-slate-950 shadow-xs transition-all flex items-center gap-1.5 max-w-[240px]"
+              >
+                <span className="truncate">
+                  {activeClass ? `${activeClass.kode} — ${activeClass.nama}` : "Pilih Kelas"}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              </button>
+
+              {activeDropdown === "kelas" && (
+                <div className="absolute right-0 mt-1.5 w-72 glass-panel backdrop-blur-2xl rounded-2xl shadow-xl border border-white/60 py-1.5 z-50 text-xs max-h-72 overflow-y-auto">
+                  {classes.length === 0 && (
+                    <p className="px-3.5 py-2 text-slate-600">Tidak ada kelas.</p>
+                  )}
+                  {classes.map((k) => (
+                    <button
+                      key={k.id}
+                      onClick={() => {
+                        setSelectedKelasId(k.id);
+                        setActiveDropdown(null);
+                      }}
+                      className={`w-full text-left px-3.5 py-2 hover:bg-white/40 font-medium transition-colors ${
+                        k.id === selectedKelasId ? "text-sky-900 font-bold bg-white/30" : "text-slate-700"
+                      }`}
+                    >
+                      <span className="font-bold">{k.kode}</span> — {k.nama}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Filter Dropdown */}
+            <div className="relative" data-dropdown>
+              <button
+                onClick={() => setActiveDropdown(activeDropdown === "filter" ? null : "filter")}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-bold glass-pill hover:bg-white/60 text-slate-800 hover:text-slate-950 shadow-xs transition-all flex items-center gap-1.5"
               >
-                <span>{selectedFilter}</span>
+                <span>{RANGE_OPTIONS.find((o) => o.value === selectedRange)?.label}</span>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-600" />
               </button>
 
-              {showFilterDropdown && (
-                <div className="absolute right-0 mt-1.5 w-60 glass-panel backdrop-blur-2xl rounded-2xl shadow-xl border border-white/60 py-1.5 z-40 text-xs">
-                  {[
-                    "Sesi 1 s/d 10 (Kumulatif)",
-                    "Sesi 1 s/d 5 (Pra-UTS)",
-                    "Sesi 6 s/d 10 (Pasca-UTS)",
-                    "Hanya Mahasiswa At-Risk",
-                  ].map((option) => (
+              {activeDropdown === "filter" && (
+                <div className="absolute right-0 mt-1.5 w-60 glass-panel backdrop-blur-2xl rounded-2xl shadow-xl border border-white/60 py-1.5 z-50 text-xs">
+                  {RANGE_OPTIONS.map((option) => (
                     <button
-                      key={option}
+                      key={option.value}
                       onClick={() => {
-                        setSelectedFilter(option);
-                        setShowFilterDropdown(false);
+                        setSelectedRange(option.value);
+                        setActiveDropdown(null);
                       }}
                       className={`w-full text-left px-3.5 py-2 hover:bg-white/40 font-medium transition-colors ${
-                        selectedFilter === option ? "text-sky-900 font-bold bg-white/30" : "text-slate-700"
+                        selectedRange === option.value ? "text-sky-900 font-bold bg-white/30" : "text-slate-700"
                       }`}
                     >
-                      {option}
+                      {option.label}
                     </button>
                   ))}
                 </div>
@@ -484,9 +660,9 @@ export function StatistikKelas() {
             </div>
 
             {/* Download Dropdown */}
-            <div className="relative">
+            <div className="relative" data-dropdown>
               <button
-                onClick={() => setShowDownloadDropdown(!showDownloadDropdown)}
+                onClick={() => setActiveDropdown(activeDropdown === "download" ? null : "download")}
                 className="px-3.5 py-1.5 rounded-xl text-xs font-bold glass-pill hover:bg-white/60 text-slate-800 hover:text-slate-950 shadow-xs transition-all flex items-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5 text-slate-700" />
@@ -494,27 +670,27 @@ export function StatistikKelas() {
                 <ChevronDown className="w-3.5 h-3.5 text-slate-600" />
               </button>
 
-              {showDownloadDropdown && (
-                <div className="absolute right-0 mt-1.5 w-52 glass-panel backdrop-blur-2xl rounded-2xl shadow-xl border border-white/60 py-1.5 z-40 text-xs">
+              {activeDropdown === "download" && (
+                <div className="absolute right-0 mt-1.5 w-56 glass-panel backdrop-blur-2xl rounded-2xl shadow-xl border border-white/60 py-1.5 z-50 text-xs">
                   <button
                     onClick={() => {
-                      setShowDownloadDropdown(false);
-                      triggerToast("Mengunduh Laporan_Statistik_Kelas_PDF.pdf...");
-                    }}
-                    className="w-full text-left px-3.5 py-2 hover:bg-white/40 font-medium text-slate-800 flex items-center gap-2"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-rose-500" />
-                    Format PDF (BAAK Ready)
-                  </button>
-                  <button
-                    onClick={() => {
-                      setShowDownloadDropdown(false);
-                      triggerToast("Mengunduh Rekapitulasi_Presensi_Excel.xlsx...");
+                      setActiveDropdown(null);
+                      handleExportRekap();
                     }}
                     className="w-full text-left px-3.5 py-2 hover:bg-white/40 font-medium text-slate-800 flex items-center gap-2"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                    Format Excel (.xlsx)
+                    Rekap per Mahasiswa (CSV)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setActiveDropdown(null);
+                      handleExportSesi();
+                    }}
+                    className="w-full text-left px-3.5 py-2 hover:bg-white/40 font-medium text-slate-800 flex items-center gap-2"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-sky-600" />
+                    Rekap per Sesi (CSV)
                   </button>
                 </div>
               )}
@@ -537,9 +713,17 @@ export function StatistikKelas() {
             Statistik & Evaluasi Presensi Kelas
           </h2>
           <p className="text-xs text-slate-700 mt-0.5 max-w-4xl">
-            Analisis tren kehadiran 10 sesi perkuliahan. Korelasi presensi vs performa praktikum. Dan deteksi dini mahasiswa at-risk (Ambang batas ujian BAAK 75%).
+            {sessions.length} sesi tercatat untuk {activeClass?.nama ?? "kelas terpilih"}. Deteksi dini mahasiswa
+            at-risk memakai ambang kehadiran {minPercent}% dari Pengaturan Kuota kelas ini.
           </p>
         </div>
+
+        {loadError && (
+          <div className="glass-panel rounded-2xl px-4 py-3 text-xs font-semibold text-rose-800 border border-rose-300/40 flex items-center gap-2 relative z-10">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {loadError}
+          </div>
+        )}
 
         {/* 4 Metric Summary Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 relative z-10">
@@ -550,13 +734,24 @@ export function StatistikKelas() {
                 RATA-RATA KEHADIRAN
               </p>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-3xl font-black text-slate-900 leading-none">{stats.avgRate}%</span>
-                <span className="text-[10px] font-bold text-emerald-700">{stats.avgRate >= 80 ? "+" : ""}{(stats.avgRate - 90).toFixed(1)}%</span>
+                <span className="text-3xl font-black text-slate-900 leading-none">
+                  {statistik?.summary.avgAttendancePercent ?? 0}%
+                </span>
+                <span
+                  className={`text-[10px] font-bold ${
+                    (statistik?.summary.avgAttendancePercent ?? 0) >= minPercent
+                      ? "text-emerald-700"
+                      : "text-rose-600"
+                  }`}
+                >
+                  {rangeStats.delta >= 0 ? "+" : ""}
+                  {rangeStats.delta}% tren sesi
+                </span>
               </div>
             </div>
             <div className="flex items-center gap-1.5 mt-3 text-[10px] text-slate-600 font-semibold">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <span>Target prodi &gt;80% terlampaui</span>
+              <span className={`w-2 h-2 rounded-full ${(statistik?.summary.avgAttendancePercent ?? 0) >= minPercent ? "bg-emerald-500" : "bg-rose-500"}`} />
+              <span>Ambang minimal kelas {minPercent}%</span>
             </div>
           </div>
 
@@ -567,12 +762,14 @@ export function StatistikKelas() {
                 KEHADIRAN TEPAT WAKTU
               </p>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-3xl font-black text-slate-900 leading-none">{stats.onTimeRate}%</span>
+                <span className="text-3xl font-black text-slate-900 leading-none">
+                  {statistik?.summary.avgOnTimePercent ?? 0}%
+                </span>
                 <span className="text-xs font-semibold text-slate-600">dari {totalMahasiswa} Mahasiswa</span>
               </div>
             </div>
             <p className="text-[10px] text-slate-600 mt-3 font-medium">
-              Toleransi 15 menit pertama kuliah
+              Toleransi {toleranceMinutes} menit pertama kuliah
             </p>
           </div>
 
@@ -580,19 +777,21 @@ export function StatistikKelas() {
           <div className="glass-panel glass-card-interactive rounded-2xl p-4 shadow-sm flex flex-col justify-between">
             <div>
               <p className="text-[10px] font-bold tracking-wider text-slate-600 uppercase">
-                TOTAL PENGAJUAN IZIN
+                TOTAL IZIN & SAKIT
               </p>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-3xl font-black text-slate-900 leading-none">{stats.totalIzin}</span>
-                <span className="text-xs font-semibold text-slate-600">Berkas</span>
+                <span className="text-3xl font-black text-slate-900 leading-none">
+                  {(statistik?.summary.izin ?? 0) + (statistik?.summary.sakit ?? 0)}
+                </span>
+                <span className="text-xs font-semibold text-slate-600">Catatan</span>
               </div>
             </div>
             <div className="flex items-center gap-1.5 mt-3 flex-wrap">
               <span className="bg-sky-500/20 text-sky-900 border border-sky-400/30 text-[10px] font-bold px-2 py-0.5 rounded-md">
-                12 Disetujui
+                {statistik?.summary.izin ?? 0} Izin
               </span>
-              <span className="bg-rose-500/15 text-rose-800 border border-rose-300/30 text-[10px] font-bold px-2 py-0.5 rounded-md">
-                2 Perlu Direview
+              <span className="bg-violet-500/15 text-violet-900 border border-violet-300/30 text-[10px] font-bold px-2 py-0.5 rounded-md">
+                {statistik?.summary.sakit ?? 0} Sakit
               </span>
             </div>
           </div>
@@ -604,13 +803,17 @@ export function StatistikKelas() {
                 MAHASISWA AT-RISK
               </p>
               <div className="flex items-baseline gap-2 mt-1">
-                <span className="text-3xl font-black text-rose-600 leading-none">{stats.atRiskCount}</span>
+                <span className="text-3xl font-black text-rose-600 leading-none">
+                  {statistik?.summary.atRiskCount ?? 0}
+                </span>
                 <span className="text-xs font-bold text-rose-600">Mahasiswa</span>
               </div>
             </div>
             <div className="flex items-center justify-between text-[10px] mt-3">
-              <span className="text-slate-600 font-medium">Ambang kuota BAAK &lt;75%</span>
-              <span className="text-rose-700 font-bold">Tindakan Cepat</span>
+              <span className="text-slate-600 font-medium">Ambang &lt;{minPercent}%</span>
+              <span className="text-rose-700 font-bold">
+                {statistik?.summary.criticalCount ?? 0} kritis
+              </span>
             </div>
           </div>
         </div>
@@ -626,11 +829,11 @@ export function StatistikKelas() {
                   <div className="flex items-center gap-2">
                     <TrendingUp className="w-4 h-4 text-sky-700" />
                     <h3 className="text-sm font-bold text-slate-900">
-                      Tren Kehadiran Kumulatif (Sesi 1 s/d 10)
+                      Tren Kehadiran ({visibleSessions.length} Sesi)
                     </h3>
                   </div>
                   <p className="text-[11px] text-slate-600 mt-0.5">
-                    Batas minimum syarat mengikuti Ujian Akhir Semester (UAS) adalah 75% Kehadiran
+                    Garis putus-putus merah menandai ambang minimum {minPercent}% dari Pengaturan Kuota kelas ini
                   </p>
                 </div>
 
@@ -638,57 +841,80 @@ export function StatistikKelas() {
                 <div className="flex items-center gap-3 text-[10px] font-bold text-slate-600 shrink-0">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-sky-500" />
-                    <span>Hadir Nyata</span>
+                    <span>Hadir</span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="w-3 h-0.5 bg-rose-500" />
-                    <span className="text-rose-600">Batas 75% BAAK</span>
+                    <span className="text-rose-600">Batas {minPercent}%</span>
                   </div>
                 </div>
               </div>
 
               {/* Bar Chart Container */}
               <div className="relative pt-6 pb-2">
-                {/* 75% Threshold Red Dashed Line */}
-                <div className="absolute left-0 right-0 top-[28%] z-10 flex items-center pointer-events-none">
+                <div
+                  className="absolute left-0 right-0 z-10 flex items-center pointer-events-none"
+                  style={{ top: `${100 - minPercent}%` }}
+                >
                   <div className="w-full border-b border-dashed border-rose-500/80" />
                 </div>
 
-                {/* Bars */}
-                <div className="grid grid-cols-10 gap-2 sm:gap-3 items-end h-44 px-2">
-                  {trendData.map((d) => (
-                    <div key={d.session} className="flex flex-col items-center h-full justify-end group">
-                      <span className="text-[9px] font-bold text-slate-600 mb-1 group-hover:text-slate-900 transition-colors">
-                        {d.rate}%
+                {visibleSessions.length === 0 ? (
+                  <div className="h-44 flex items-center justify-center text-xs text-slate-500">
+                    {isLoading ? (
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin" /> Memuat data sesi...
                       </span>
-                      <div
-                        className="w-full max-w-[32px] rounded-t-xl transition-all shadow-sm"
-                        style={{
-                          height: `${d.rate * 0.9}%`,
-                          background: d.isUts
-                            ? "linear-gradient(180deg, #facc15 0%, #eab308 100%)"
-                            : "linear-gradient(180deg, #38bdf8 0%, #0284c7 100%)",
-                        }}
-                      />
-                      <span className="text-[10px] font-bold text-slate-600 mt-2">
-                        {d.session}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                    ) : (
+                      "Belum ada sesi presensi tercatat untuk kelas ini."
+                    )}
+                  </div>
+                ) : (
+                  <div
+                    className="grid gap-2 sm:gap-3 items-end h-44 px-2"
+                    style={{ gridTemplateColumns: `repeat(${visibleSessions.length}, minmax(0, 1fr))` }}
+                  >
+                    {visibleSessions.map((session) => (
+                      <div key={session.key} className="flex flex-col items-center h-full justify-end group">
+                        <span className="text-[9px] font-bold text-slate-600 mb-1 group-hover:text-slate-900 transition-colors">
+                          {session.percent}%
+                        </span>
+                        <div
+                          className="w-full max-w-[32px] rounded-t-xl transition-all shadow-sm"
+                          style={{
+                            height: `${Math.max(session.percent, 2)}%`,
+                            background:
+                              session.percent < minPercent
+                                ? "linear-gradient(180deg, #fb7185 0%, #e11d48 100%)"
+                                : "linear-gradient(180deg, #38bdf8 0%, #0284c7 100%)",
+                          }}
+                          title={`${session.date} — ${session.present + session.late}/${session.total} hadir`}
+                        />
+                        <span className="text-[10px] font-bold text-slate-600 mt-2">
+                          S{session.urutan}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Footer */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 mt-2 border-t border-slate-300/40 text-[10px]">
               <span className="text-slate-600 italic">
-                *S8 adalah Evaluasi Tengah Semester (UTS Praktikum Mandiri)
+                {visibleSessions.length > 0
+                  ? `Sesi terakhir ${visibleSessions[visibleSessions.length - 1].date} — rata-rata ${rangeStats.rate}% hadir`
+                  : "*Belum ada data sesi untuk rentang yang dipilih"}
               </span>
               <button
-                onClick={() => triggerToast("Menampilkan detail rincian log kehadiran...")}
+                onClick={() => {
+                  setSelectedRange("all");
+                  triggerToast("Menampilkan seluruh sesi kumulatif.");
+                }}
                 className="text-sky-800 hover:text-sky-950 font-bold hover:underline self-start sm:self-auto"
               >
-                Lihat rincian log sesi terpilih &rarr;
+                Tampilkan semua sesi &rarr;
               </button>
             </div>
           </div>
@@ -703,80 +929,49 @@ export function StatistikKelas() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 mb-4">
-                Akumulasi status validasi presensi otomatis SATPAMO
+                Akumulasi {rangeStats.total} catatan presensi pada rentang terpilih
               </p>
 
-              {/* Progress Breakdown Bars */}
-              <div className="flex flex-col gap-3">
-                {/* 1. Hadir Tepat Waktu */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold mb-1">
-                    <span className="flex items-center gap-1.5 text-slate-700">
-                      <span className="w-2 h-2 rounded-full bg-sky-500" />
-                      Hadir Tepat Waktu
-                    </span>
-                    <span className="text-slate-900 font-bold">{distribusi.presentPct}% <span className="text-[10px] text-slate-500 font-normal">({stats.presentCount})</span></span>
-                  </div>
-                  <div className="w-full bg-white/40 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-sky-500 h-1.5 rounded-full" style={{ width: `${distribusi.presentPct}%` }} />
-                  </div>
+              {rangeStats.total === 0 ? (
+                <p className="text-xs text-slate-500">Belum ada catatan presensi.</p>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {distributionRows.map((row) => (
+                    <div key={row.status}>
+                      <div className="flex items-center justify-between text-xs font-semibold mb-1">
+                        <span className="flex items-center gap-1.5 text-slate-700">
+                          <span className={`w-2 h-2 rounded-full ${STATUS_COLORS[row.status]}`} />
+                          {row.label}
+                        </span>
+                        <span className="text-slate-900 font-bold">
+                          {row.percent}%{" "}
+                          <span className="text-[10px] text-slate-500 font-normal">({row.count})</span>
+                        </span>
+                      </div>
+                      <div className="w-full bg-white/40 rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className={`${STATUS_COLORS[row.status]} h-1.5 rounded-full`}
+                          style={{ width: `${row.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
-
-                {/* 2. Terlambat (<15 min) */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold mb-1">
-                    <span className="flex items-center gap-1.5 text-slate-700">
-                      <span className="w-2 h-2 rounded-full bg-amber-400" />
-                      Terlambat (&lt;15 min)
-                    </span>
-                    <span className="text-slate-900 font-bold">{distribusi.latePct}% <span className="text-[10px] text-slate-500 font-normal">({stats.lateCount})</span></span>
-                  </div>
-                  <div className="w-full bg-white/40 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-amber-400 h-1.5 rounded-full" style={{ width: `${distribusi.latePct}%` }} />
-                  </div>
-                </div>
-
-                {/* 3. Izin/Sakit Terverifikasi */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold mb-1">
-                    <span className="flex items-center gap-1.5 text-slate-700">
-                      <span className="w-2 h-2 rounded-full bg-sky-500" />
-                      Izin/Sakit Terverifikasi
-                    </span>
-                    <span className="text-slate-900 font-bold">{distribusi.izinPct}% <span className="text-[10px] text-slate-500 font-normal">({stats.izinCount})</span></span>
-                  </div>
-                  <div className="w-full bg-white/40 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-slate-700 h-1.5 rounded-full" style={{ width: `${distribusi.izinPct}%` }} />
-                  </div>
-                </div>
-
-                {/* 4. Tanpa Keterangan */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-semibold mb-1">
-                    <span className="flex items-center gap-1.5 text-slate-700">
-                      <span className="w-2 h-2 rounded-full bg-rose-500" />
-                      Tanpa Keterangan
-                    </span>
-                    <span className="text-slate-900 font-bold">{distribusi.absentPct}% <span className="text-[10px] text-slate-500 font-normal">({stats.absentCount})</span></span>
-                  </div>
-                  <div className="w-full bg-white/40 rounded-full h-1.5 overflow-hidden">
-                    <div className="bg-rose-500 h-1.5 rounded-full" style={{ width: `${distribusi.absentPct}%` }} />
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
 
-            {/* Bottom Card: 99.1% Kepatuhan Geolokasi */}
+            {/* Bottom Card: Kepatuhan Geolokasi */}
             <div className="glass-inner rounded-2xl p-3 flex items-center gap-3">
               <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-800 flex items-center justify-center shrink-0">
                 <ShieldCheck className="w-4 h-4" />
               </div>
               <div>
                 <p className="text-xs font-bold text-slate-900 leading-tight">
-                  {stats.locationValidRate}% Kepatuhan Geolokasi
+                  {statistik?.summary.locationCompliancePercent ?? 0}% Kepatuhan Geolokasi
                 </p>
                 <p className="text-[10px] text-slate-600 mt-0.5 leading-tight">
-                  Terverifikasi GPS radius 25 meter & beacon ruang 207
+                  {statistik?.summary.locationValidCount ?? 0} dari{" "}
+                  {statistik?.summary.locationTotalCount ?? 0} check-in dalam radius {geofenceRadius} m
                 </p>
               </div>
             </div>
@@ -795,7 +990,7 @@ export function StatistikKelas() {
                 Deteksi Dini Mahasiswa Beresiko (Early Warning System BAAK)
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Mahasiswa berikut terancam tidak memenuhi syarat minimal 75% kehadiran untuk mengikuti Ujian Akhir Semester (UAS)
+                Mahasiswa berikut berada di bawah ambang {minPercent}% kehadiran kelas {activeClass?.nama ?? "-"}
               </p>
             </div>
           </div>
@@ -814,79 +1009,81 @@ export function StatistikKelas() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/20 font-medium">
-                {(atRiskStudents.length > 0 ? atRiskStudents : []).map((st) => (
-                  <tr key={st.id} className="hover:bg-white/30 transition-colors">
-                    {/* Mahasiswa */}
-                    <td className="py-3 px-3 font-bold text-slate-900">
-                      {st.name}
-                    </td>
+                {(() => {
+                  const rows = atRiskRows;
+                  if (rows.length === 0) {
+                    return (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                          {isLoading ? (
+                            <span className="flex items-center justify-center gap-2">
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              Memuat data...
+                            </span>
+                          ) : (
+                            <span className="flex items-center justify-center gap-2">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                              Tidak ada mahasiswa beresiko saat ini
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  }
 
-                    {/* NIM */}
-                    <td className="py-3 px-3 text-slate-600 font-mono text-[11px]">
-                      {st.nim}
-                    </td>
+                  return rows.map((st) => (
+                    <tr key={st.id} className="hover:bg-white/30 transition-colors">
+                      <td className="py-3 px-3 font-bold text-slate-900">{st.name}</td>
 
-                    {/* Kehadiran Sesi */}
-                    <td className="py-3 px-3">
-                      <span className="text-slate-900 font-bold">{st.attendanceSession}</span>{" "}
-                      <span
-                        className={
-                          st.riskStatus === "kritis"
-                            ? "text-rose-700 font-bold"
-                            : st.riskStatus === "waspada"
-                            ? "text-amber-700 font-bold"
-                            : "text-slate-600 font-semibold"
-                        }
-                      >
-                        ({st.alphaInfo})
-                      </span>
-                    </td>
+                      <td className="py-3 px-3 text-slate-600 font-mono text-[11px]">{st.nim}</td>
 
-                    {/* Persentase */}
-                    <td className="py-3 px-3">
-                      <span
-                        className={`text-base font-black ${
-                          st.percentage < 75
-                            ? "text-rose-600"
-                            : st.percentage === 75
-                            ? "text-amber-600"
-                            : "text-slate-900"
-                        }`}
-                      >
-                        {st.percentage.toFixed(1)}%
-                      </span>
-                    </td>
-
-                    {/* Status Resiko */}
-                    <td className="py-3 px-3">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                          st.riskStatus === "kritis"
-                            ? "bg-rose-500/15 text-rose-800 border border-rose-300/30"
-                            : st.riskStatus === "waspada"
-                            ? "bg-amber-500/15 text-amber-800 border border-amber-300/30"
-                            : "bg-sky-500/15 text-sky-900 border border-sky-300/30"
-                        }`}
-                      >
+                      <td className="py-3 px-3">
+                        <span className="text-slate-900 font-bold">{st.attendanceSession}</span>{" "}
                         <span
-                          className={`w-1.5 h-1.5 rounded-full ${
+                          className={
                             st.riskStatus === "kritis"
-                              ? "bg-rose-600"
-                              : st.riskStatus === "waspada"
-                              ? "bg-amber-500"
-                              : "bg-sky-600"
-                          }`}
-                        />
-                        {st.riskLabel}
-                      </span>
-                    </td>
+                              ? "text-rose-700 font-bold"
+                              : "text-amber-700 font-bold"
+                          }
+                        >
+                          ({st.alphaInfo})
+                        </span>
+                      </td>
 
-                    {/* Aksi Rekomendasi */}
-                    <td className="py-3 px-3 text-right">
-                      {st.riskStatus === "kritis" ? (
+                      <td className="py-3 px-3">
+                        <span
+                          className={`text-base font-black ${
+                            st.riskStatus === "kritis" ? "text-rose-600" : "text-amber-600"
+                          }`}
+                        >
+                          {st.percentage.toFixed(1)}%
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-3">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                            st.riskStatus === "kritis"
+                              ? "bg-rose-500/15 text-rose-800 border border-rose-300/30"
+                              : "bg-amber-500/15 text-amber-800 border border-amber-300/30"
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              st.riskStatus === "kritis" ? "bg-rose-600" : "bg-amber-500"
+                            }`}
+                          />
+                          {st.riskLabel}
+                        </span>
+                      </td>
+
+                      <td className="py-3 px-3 text-right">
                         <div className="flex items-center justify-end gap-2">
                           <button
-                            onClick={() => setShowDispensasiModal(st)}
+                            onClick={() => {
+                              setDispensasiReason("");
+                              setShowDispensasiModal(st);
+                            }}
                             className="px-2.5 py-1 text-[11px] font-bold glass-pill hover:bg-white/60 text-slate-800 shadow-xs transition-all"
                           >
                             Beri Dispensasi
@@ -899,52 +1096,18 @@ export function StatistikKelas() {
                             Kirim SP-1
                           </button>
                         </div>
-                      ) : st.riskStatus === "waspada" ? (
-                        <button
-                          onClick={() => {
-                            triggerToast(`Email peringatan terkirim ke ${st.name} (${st.nim})`);
-                          }}
-                          className="px-2.5 py-1 text-[11px] font-bold glass-pill hover:bg-white/60 text-slate-800 shadow-xs transition-all flex items-center gap-1 ml-auto"
-                        >
-                          <Mail className="w-3 h-3 text-slate-600" />
-                          Kirim Peringatan Email
-                        </button>
-                      ) : (
-                        <button
-                          onClick={() => triggerToast("Membuka berkas surat izin resmi...")}
-                          className="text-[11px] font-bold text-sky-900 hover:text-sky-950 hover:underline"
-                        >
-                          Lihat surat izin &rarr;
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {atRiskStudents.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
-                      {isLoading ? (
-                        <span className="flex items-center justify-center gap-2">
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          Memuat data...
-                        </span>
-                      ) : (
-                        <span className="flex items-center justify-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                          Tidak ada mahasiswa beresiko saat ini
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )}
+                      </td>
+                    </tr>
+                  ));
+                })()}
               </tbody>
             </table>
           </div>
         </div>
 
-        {/* Bottom Section: AI Insights & 100% Attendance Club */}
+        {/* Bottom Section: Insight & Perfect Attendance Club */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch relative z-10">
-          {/* Left: BAAK ACADEMIC INTELIGENCE INSIGHTS (8 cols) */}
+          {/* Left: Insight terhitung */}
           <div className="lg:col-span-8 glass-panel border-amber-300/40 bg-amber-500/10 rounded-3xl p-5 shadow-lg flex flex-col justify-between gap-4">
             <div>
               <div className="flex items-center gap-2 mb-2">
@@ -952,34 +1115,37 @@ export function StatistikKelas() {
                   <Star className="w-4 h-4 fill-current" />
                 </div>
                 <span className="text-xs font-black tracking-wider uppercase text-amber-950">
-                  BAAK ACADEMIC INTELIGENCE INSIGHTS
+                  RINGKASAN EVALUASI OTOMATIS
                 </span>
               </div>
 
               <h3 className="text-base font-black text-slate-900 leading-snug">
-                Presensi &gt;90% Berkorelasi Langsung Dengan Peningkatan Nilai Praktikum Mahasiswa Sebesar +28%
+                {insight.aboveCount} mahasiswa memenuhi ambang {minPercent}%, {insight.belowCount} mahasiswa di bawah ambang
               </h3>
 
               <p className="text-xs text-slate-700 mt-2 leading-relaxed">
-                Mahasiswa dengan presensi diatas 90% memiliki rata-rata nilai tugas praktikum <strong className="text-slate-900">84.6/100</strong>, sedangkan mahasiswa di bawah kuota 80% rata-ratanya hanya <strong className="text-slate-900">66.2/100</strong>.
+                Rata-rata kehadiran kelompok memenuhi ambang <strong className="text-slate-900">{insight.aboveAvg}%</strong>
+                {" "}dengan ketepatan waktu <strong className="text-slate-900">{insight.aboveOnTime}%</strong>, sedangkan
+                kelompok di bawah ambang rata-rata <strong className="text-slate-900">{insight.belowAvg}%</strong> dan
+                tepat waktu <strong className="text-slate-900">{insight.belowOnTime}%</strong>.
               </p>
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-amber-300/30">
-              <div className="flex items-center gap-3 text-[11px] text-slate-700 font-semibold">
+              <div className="flex items-center gap-3 text-[11px] text-slate-700 font-semibold flex-wrap">
                 <span className="flex items-center gap-1 text-emerald-800">
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                  Dataset {totalMahasiswa} Mahasiswa Valid
+                  {statistik?.summary.studentsWithData ?? 0} Mahasiswa Berdata
                 </span>
                 <span>•</span>
-                <span>Confidence Score 94.8%</span>
+                <span>{statistik?.summary.totalRecords ?? 0} Catatan Presensi</span>
               </div>
 
               <button
                 onClick={() => setShowGuidanceModal(true)}
                 className="px-4 py-2 rounded-xl glass-pill hover:bg-white/60 text-sky-950 font-bold text-xs shadow-xs transition-all self-start sm:self-auto"
               >
-                Terapkan Rekomendasi Bimbingan
+                Lihat Rekomendasi Bimbingan
               </button>
             </div>
           </div>
@@ -993,27 +1159,35 @@ export function StatistikKelas() {
                   <h3 className="text-sm font-black text-slate-900">100% Attendance Club</h3>
                 </div>
                 <span className="bg-sky-500/20 text-sky-900 border border-sky-400/30 text-[10px] font-bold px-2 py-0.5 rounded-full">
-                  {perfectStudentCount} Mahasiswa
+                  {perfectStudents.length} Mahasiswa
                 </span>
               </div>
 
               <p className="text-[11px] text-slate-600 mb-3">
-                {perfectStudentCount} Mahasiswa tidak pernah terlambat maupun alpha selama {trendData.length} sesi berturut-turut.
+                {perfectStudents.length > 0
+                  ? `${perfectStudents.length} mahasiswa tidak pernah alpa selama ${sessions.length} sesi tercatat.`
+                  : "Belum ada mahasiswa dengan kehadiran penuh tanpa alpa."}
               </p>
 
-              {/* Stacked Avatars */}
+              {/* Avatar inisial asli */}
               <div className="flex items-center -space-x-2 mb-4">
-                {[1, 2, 3, 4].map((i) => (
+                {perfectStudents.slice(0, 4).map((student) => (
                   <div
-                    key={i}
+                    key={student.id}
+                    title={`${student.name} (${student.nim})`}
                     className="w-8 h-8 rounded-full bg-gradient-to-br from-sky-600 to-sky-700 text-white border-2 border-white text-[10px] font-black flex items-center justify-center shadow-xs"
                   >
-                    YK
+                    {getInitials(student.name)}
                   </div>
                 ))}
-                <div className="w-8 h-8 rounded-full bg-sky-800 text-white border-2 border-white text-[10px] font-bold flex items-center justify-center shadow-xs">
-                  +{Math.max(perfectStudentCount - 4, 0)}
-                </div>
+                {perfectStudents.length > 4 && (
+                  <div className="w-8 h-8 rounded-full bg-sky-800 text-white border-2 border-white text-[10px] font-bold flex items-center justify-center shadow-xs">
+                    +{perfectStudents.length - 4}
+                  </div>
+                )}
+                {perfectStudents.length === 0 && (
+                  <span className="text-[11px] text-slate-500">—</span>
+                )}
               </div>
             </div>
 
@@ -1025,18 +1199,18 @@ export function StatistikKelas() {
               >
                 <span className="flex items-center gap-2">
                   <FileCheck className="w-4 h-4 text-sky-700" />
-                  Cetak BAP Kuliah Siakad
+                  Lihat BAP Perkuliahan
                 </span>
                 <span className="text-slate-500">&gt;</span>
               </button>
 
               <button
-                onClick={() => setShowSendBaakModal(true)}
+                onClick={() => handleExportSesi()}
                 className="w-full text-left py-2 px-3 rounded-xl text-xs font-bold text-sky-950 hover:text-sky-900 glass-inner hover:bg-white/40 flex items-center justify-between transition-all"
               >
                 <span className="flex items-center gap-2">
                   <Send className="w-4 h-4 text-sky-700" />
-                  Kirim Berita Acara ke BAAK
+                  Unduh Rekap Sesi (CSV)
                 </span>
                 <span className="text-slate-500">&gt;</span>
               </button>
@@ -1079,7 +1253,9 @@ export function StatistikKelas() {
               </div>
 
               <div className="text-xs text-slate-700 leading-relaxed">
-                Sistem akan mengirimkan daftar mahasiswa dengan kehadiran di bawah ambang batas BAAK (75%) untuk diterbitkan surat teguran akademik resmi melalui portal BAAK.
+                Sistem akan mengirim notifikasi in-app ke{" "}
+                <strong>{atRiskRows.length} mahasiswa</strong> dengan kehadiran di bawah ambang{" "}
+                <strong>{minPercent}%</strong> di kelas {activeClass?.nama ?? "-"}.
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-300/40">
@@ -1090,12 +1266,11 @@ export function StatistikKelas() {
                   Batal
                 </button>
                 <button
-                  onClick={() => {
-                    setShowWarningBaakModal(false);
-                    triggerToast("Laporan Peringatan telah diteruskan ke portal BAAK!");
-                  }}
-                  className="px-4 py-2 text-xs bg-amber-400 text-slate-900 rounded-xl hover:bg-amber-300 font-bold transition-all shadow-md"
+                  onClick={handleSendBaakWarning}
+                  disabled={isSubmitting}
+                  className="px-4 py-2 text-xs bg-amber-400 text-slate-900 rounded-xl hover:bg-amber-300 font-bold transition-all shadow-md disabled:opacity-60 flex items-center gap-1.5"
                 >
+                  {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Kirim Sekarang
                 </button>
               </div>
@@ -1138,7 +1313,10 @@ export function StatistikKelas() {
               </div>
 
               <p className="text-xs text-slate-700 leading-relaxed">
-                Mahasiswa telah mencapai <strong>3 kali Alpha berturut-turut</strong> (kehadiran 70.0%). SP-1 akan dikirimkan ke email mahasiswa serta Dosen Pembimbing Akademik (DPA).
+                Kehadiran <strong>{showSp1Modal.name}</strong> saat ini{" "}
+                <strong>{showSp1Modal.percentage.toFixed(1)}%</strong> ({showSp1Modal.attendanceSession},
+                rincian: {showSp1Modal.alphaInfo}) — di bawah ambang {minPercent}%. SP-1 dikirim
+                sebagai notifikasi in-app ke mahasiswa.
               </p>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-300/40">
@@ -1149,12 +1327,11 @@ export function StatistikKelas() {
                   Batal
                 </button>
                 <button
-                  onClick={() => {
-                    triggerToast(`Surat Peringatan 1 (SP-1) berhasil dikirimkan ke ${showSp1Modal.name}`);
-                    setShowSp1Modal(null);
-                  }}
-                  className="px-4 py-2 text-xs bg-rose-600 text-white rounded-xl hover:bg-rose-700 font-bold transition-all shadow-md"
+                  onClick={handleSendSp1}
+                  disabled={isSubmitting}
+                  className="px-4 py-2 text-xs bg-rose-600 text-white rounded-xl hover:bg-rose-700 font-bold transition-all shadow-md disabled:opacity-60 flex items-center gap-1.5"
                 >
+                  {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Kirim SP-1
                 </button>
               </div>
@@ -1197,9 +1374,14 @@ export function StatistikKelas() {
                 </label>
                 <textarea
                   rows={3}
+                  value={dispensasiReason}
+                  onChange={(e) => setDispensasiReason(e.target.value)}
                   placeholder="Contoh: Mengikuti lomba resmi universitas / penyelesaian modul praktikum ekstra..."
                   className="w-full text-xs px-3 py-2 bg-white/60 border border-white/70 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
+                <p className="text-[10px] text-slate-600 mt-1.5">
+                  {showDispensasiModal.absentRecordIds.length} catatan alpa akan diubah menjadi izin.
+                </p>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-300/40">
@@ -1210,12 +1392,11 @@ export function StatistikKelas() {
                   Batal
                 </button>
                 <button
-                  onClick={() => {
-                    triggerToast(`Dispensasi disetujui untuk ${showDispensasiModal.name}`);
-                    setShowDispensasiModal(null);
-                  }}
-                  className="px-4 py-2 text-xs bg-sky-500 text-white rounded-xl hover:bg-sky-600 font-bold transition-all shadow-md"
+                  onClick={handleApplyDispensasi}
+                  disabled={isSubmitting || showDispensasiModal.absentRecordIds.length === 0}
+                  className="px-4 py-2 text-xs bg-sky-500 text-white rounded-xl hover:bg-sky-600 font-bold transition-all shadow-md disabled:opacity-60 flex items-center gap-1.5"
                 >
+                  {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Simpan Dispensasi
                 </button>
               </div>
@@ -1224,7 +1405,7 @@ export function StatistikKelas() {
         )}
       </AnimatePresence>
 
-      {/* Modal: Cetak BAP Kuliah Siakad */}
+      {/* Modal: Rekap BAP Perkuliahan */}
       <AnimatePresence>
         {showBapModal && (
           <motion.div
@@ -1245,8 +1426,8 @@ export function StatistikKelas() {
                     <FileCheck className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="font-bold text-slate-900 text-sm">Cetak BAP Perkuliahan SIAKAD</h3>
-                    <p className="text-[11px] text-slate-600">10 Sesi Kumulatif Terverifikasi</p>
+                    <h3 className="font-bold text-slate-900 text-sm">Berita Acara Perkuliahan</h3>
+                    <p className="text-[11px] text-slate-600">{sessions.length} Sesi Tercatat</p>
                   </div>
                 </div>
                 <button
@@ -1258,10 +1439,20 @@ export function StatistikKelas() {
               </div>
 
               <div className="text-xs text-slate-700 space-y-2">
-                <p>Dokumen Berita Acara Perkuliahan (BAP) siap dicetak dengan tanda tangan digital dosen pengampu.</p>
+                <p>
+                  BAP disusun dari catatan presensi sebenarnya kelas{" "}
+                  {activeClass?.nama ?? "-"} ({activeClass?.kode ?? "-"}).
+                </p>
                 <div className="p-3 glass-inner rounded-xl">
                   <p className="font-bold text-slate-900">Status Verifikasi:</p>
-                  <p className="text-[11px] text-emerald-800 font-semibold mt-0.5">✓ 10/10 Sesi telah divalidasi sistem</p>
+                  <p className="text-[11px] text-emerald-800 font-semibold mt-0.5">
+                    {sessions.length} sesi, {statistik?.summary.totalRecords ?? 0} catatan presensi
+                  </p>
+                  <p className="text-[11px] text-slate-700 mt-1">
+                    Kepatuhan lokasi {statistik?.summary.locationCompliancePercent ?? 0}% (
+                    {statistik?.summary.locationValidCount ?? 0}/
+                    {statistik?.summary.locationTotalCount ?? 0} catatan berkoordinat valid)
+                  </p>
                 </div>
               </div>
 
@@ -1275,70 +1466,11 @@ export function StatistikKelas() {
                 <button
                   onClick={() => {
                     setShowBapModal(false);
-                    triggerToast("BAP_Perkuliahan_SIAKAD.pdf siap dicetak!");
+                    handleExportSesi();
                   }}
                   className="px-4 py-2 text-xs bg-sky-500 text-white rounded-xl hover:bg-sky-600 font-bold transition-all shadow-md"
                 >
-                  Cetak Dokumen
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Modal: Kirim Berita Acara ke BAAK */}
-      <AnimatePresence>
-        {showSendBaakModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 bg-slate-950/40 backdrop-blur-md flex items-center justify-center p-4"
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="glass-panel backdrop-blur-2xl rounded-3xl p-6 w-full max-w-md shadow-2xl border border-white/60 flex flex-col gap-4 text-slate-800"
-            >
-              <div className="flex items-center justify-between pb-2 border-b border-slate-300/40">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-800 flex items-center justify-center">
-                    <Send className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">Kirim Berita Acara ke BAAK</h3>
-                    <p className="text-[11px] text-slate-600">Transmisi API Portal Akademik</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setShowSendBaakModal(false)}
-                  className="p-1.5 text-slate-500 hover:text-slate-800 rounded-lg hover:bg-white/40"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-700 leading-relaxed">
-                Kirimkan rekapitulasi presensi 10 sesi ini langsung ke server BAAK Universitas untuk validasi syarat ujian akhir mahasiswa.
-              </p>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-300/40">
-                <button
-                  onClick={() => setShowSendBaakModal(false)}
-                  className="px-4 py-2 text-xs glass-pill rounded-xl text-slate-700 hover:bg-white/60 font-semibold"
-                >
-                  Batal
-                </button>
-                <button
-                  onClick={() => {
-                    setShowSendBaakModal(false);
-                    triggerToast("Berita Acara berhasil dikirimkan ke server BAAK!");
-                  }}
-                  className="px-4 py-2 text-xs bg-sky-500 text-white rounded-xl hover:bg-sky-600 font-bold transition-all shadow-md"
-                >
-                  Kirim ke BAAK
+                  Unduh Rekap Sesi
                 </button>
               </div>
             </motion.div>
@@ -1367,8 +1499,8 @@ export function StatistikKelas() {
                     <Star className="w-4 h-4 fill-current" />
                   </div>
                   <div>
-                    <h3 className="font-bold text-slate-900 text-sm">Rekomendasi Bimbingan Akademik AI</h3>
-                    <p className="text-[11px] text-slate-600">Berdasarkan Korelasi Nilai & Presensi</p>
+                    <h3 className="font-bold text-slate-900 text-sm">Rekomendasi Bimbingan</h3>
+                    <p className="text-[11px] text-slate-600">Berdasarkan data presensi kelas ini</p>
                   </div>
                 </div>
                 <button
@@ -1380,20 +1512,30 @@ export function StatistikKelas() {
               </div>
 
               <div className="text-xs text-slate-700 space-y-2.5 leading-relaxed">
-                <p>1. Jadwalkan sesi asistensi tambahan bagi 2 mahasiswa at-risk sebelum pertemuan ke-12.</p>
-                <p>2. Berikan review kode interaktif pada modul praktikum API agar mahasiswa tertinggal dapat mengejar nilai.</p>
-                <p>3. Monitor kehadiran sesi 11 untuk memastikan tingkat kehadiran kembali &gt;90%.</p>
+                <p>
+                  1. {atRiskRows.length > 0
+                    ? `Jadwalkan asistensi tambahan untuk ${atRiskRows.length} mahasiswa di bawah ambang ${minPercent}%.`
+                    : `Seluruh mahasiswa sudah memenuhi ambang ${minPercent}%.`}
+                </p>
+                <p>
+                  2. Rata-rata ketepatan waktu kelas {statistik?.summary.avgOnTimePercent ?? 0}% dengan
+                  toleransi {toleranceMinutes} menit — fokus perbaikan pada keterlambatan.
+                </p>
+                <p>
+                  3. {perfectStudents.length} mahasiswa berkehadiran penuh dapat dijadikan tutor sebaya
+                  untuk sesi berikutnya.
+                </p>
               </div>
 
               <div className="flex justify-end pt-2 border-t border-slate-300/40">
                 <button
                   onClick={() => {
+                    setSelectedRange("atRisk");
                     setShowGuidanceModal(false);
-                    triggerToast("Rekomendasi bimbingan diaktifkan ke kalender dosen!");
                   }}
                   className="px-4 py-2 text-xs bg-sky-500 text-white rounded-xl hover:bg-sky-600 font-bold transition-all shadow-md"
                 >
-                  Terapkan Rekomendasi
+                  Lihat Sesi Di Bawah Ambang
                 </button>
               </div>
             </motion.div>

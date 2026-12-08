@@ -23,10 +23,11 @@ export function AktivasiAkun() {
   const tokenParam = searchParams.get("token");
   const navigate = useNavigate();
 
-  // Mode state: 'verify-token' (jika ada token di URL) atau 'request-link' (jika akses tanpa token)
-  const [mode, setMode] = useState<"verify-token" | "request-link">(
-    tokenParam ? "verify-token" : "request-link"
-  );
+  // Mode: 'verify-token' bila URL membawa token, 'request-link' bila tanpa token
+  // atau dosen/mahasiswa memilih minta tautan baru.
+  const [forceRequestLink, setForceRequestLink] = useState(false);
+  const mode: "verify-token" | "request-link" =
+    tokenParam && !forceRequestLink ? "verify-token" : "request-link";
 
   // --- State Request Link (Input NIM) ---
   const [nimInput, setNimInput] = useState("");
@@ -39,16 +40,32 @@ export function AktivasiAkun() {
   } | null>(null);
 
   // --- State Token Verification ---
-  const [verifying, setVerifying] = useState(false);
-  const [tokenError, setTokenError] = useState("");
-  const [verifiedStudent, setVerifiedStudent] = useState<{
-    id: string;
-    nim: string;
-    name: string;
-    email: string | null;
-    jurusan: string;
-    semester: number;
+  // Hasil verifikasi disimpan bersama token asalnya, sehingga status "loading"
+  // bisa diturunkan saat render tanpa setState sinkron di dalam effect.
+  const [verified, setVerified] = useState<{
+    token: string;
+    student: {
+      id: string;
+      nim: string;
+      name: string;
+      email: string | null;
+      jurusan: string;
+      semester: number;
+    };
   } | null>(null);
+  const [verifyError, setVerifyError] = useState<{
+    token: string;
+    message: string;
+  } | null>(null);
+
+  const verifying =
+    !!tokenParam &&
+    verified?.token !== tokenParam &&
+    verifyError?.token !== tokenParam;
+  const verifiedStudent =
+    verified && verified.token === tokenParam ? verified.student : null;
+  const tokenError =
+    verifyError && verifyError.token === tokenParam ? verifyError.message : "";
 
   // --- State Password Creation ---
   const [newPassword, setNewPassword] = useState("");
@@ -60,36 +77,39 @@ export function AktivasiAkun() {
 
   // Verifikasi token jika terdapat token di query URL
   useEffect(() => {
-    if (!tokenParam) {
-      setMode("request-link");
-      return;
-    }
+    if (!tokenParam) return;
 
-    setMode("verify-token");
-    setVerifying(true);
-    setTokenError("");
+    let cancelled = false;
 
     authApi
       .verifyActivationToken(tokenParam)
       .then((res) => {
+        if (cancelled) return;
         if (res.success && res.data) {
-          setVerifiedStudent(res.data);
+          setVerified({ token: tokenParam, student: res.data });
         } else {
-          setTokenError(
-            res.message ||
-              "Tautan aktivasi tidak valid atau telah kedaluwarsa."
-          );
+          setVerifyError({
+            token: tokenParam,
+            message:
+              res.message ||
+              "Tautan aktivasi tidak valid atau telah kedaluwarsa.",
+          });
         }
       })
-      .catch((err) => {
-        setTokenError(
-          err?.message ||
-            "Gagal memverifikasi token aktivasi. Periksa koneksi backend."
-        );
-      })
-      .finally(() => {
-        setVerifying(false);
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setVerifyError({
+          token: tokenParam,
+          message:
+            err instanceof Error
+              ? err.message
+              : "Gagal memverifikasi token aktivasi. Periksa koneksi backend.",
+        });
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [tokenParam]);
 
   // Handle pengiriman link aktivasi via NIM
@@ -116,9 +136,9 @@ export function AktivasiAkun() {
           res.message || "Gagal memproses permintaan aktivasi akun."
         );
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setRequestError(
-        err?.message || "Tidak dapat terhubung ke server akademik."
+        err instanceof Error ? err.message : "Tidak dapat terhubung ke server akademik."
       );
     } finally {
       setRequestLoading(false);
@@ -156,9 +176,9 @@ export function AktivasiAkun() {
           res.message || "Gagal mengaktifkan akun. Silakan coba kembali."
         );
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setActivateError(
-        err?.message || "Terjadi kendala saat menghubungi server."
+        err instanceof Error ? err.message : "Terjadi kendala saat menghubungi server."
       );
     } finally {
       setActivateLoading(false);
@@ -263,7 +283,7 @@ export function AktivasiAkun() {
 
                     <Button
                       variant="outline"
-                      onClick={() => setMode("request-link")}
+                      onClick={() => setForceRequestLink(true)}
                       className="w-full"
                     >
                       Minta Tautan Aktivasi Baru

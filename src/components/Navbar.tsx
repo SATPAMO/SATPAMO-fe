@@ -73,7 +73,7 @@ export function Navbar() {
         {/* Right Side Actions */}
         <div className="flex items-center gap-3">
           <Link
-            to="/check-in"
+            to="/absen"
             target="_blank"
             className="hidden sm:inline-flex items-center gap-1.5 text-xs text-sky-800 hover:text-sky-950 px-3 py-1.5 rounded-xl border border-white/70 bg-white/50 hover:bg-white/80 transition-all font-semibold shadow-xs backdrop-blur-md"
           >

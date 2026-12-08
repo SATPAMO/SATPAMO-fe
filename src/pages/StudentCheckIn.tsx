@@ -48,6 +48,8 @@ export function StudentCheckIn() {
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   // --- 1. Load daftar mahasiswa & status geofence dosen ----------------------
+  const queryKelasId = new URLSearchParams(window.location.search).get("kelasId") || undefined;
+
   useEffect(() => {
     mahasiswaApi.getPublicList()
       .then((res) => {
@@ -60,14 +62,14 @@ export function StudentCheckIn() {
       })
       .catch((err) => console.error("Gagal memuat mahasiswa:", err));
 
-    attendanceApi.getActiveGeofence()
+    attendanceApi.getActiveGeofence(queryKelasId)
       .then((res) => {
         if (res.success && res.data) {
           setActiveGeofence(res.data);
         }
       })
       .catch((err) => console.error("Gagal memuat geofence:", err));
-  }, []);
+  }, [queryKelasId]);
 
   // --- 2. Deteksi Lokasi GPS --------------------------------------------------
   const requestLocation = useCallback(() => {
@@ -104,6 +106,8 @@ export function StudentCheckIn() {
   }, []);
 
   useEffect(() => {
+    // setLocationLoading(true) di dalam requestLocation disengaja agar indikator GPS langsung tampil.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     requestLocation();
   }, [requestLocation]);
 
@@ -148,6 +152,8 @@ export function StudentCheckIn() {
 
   useEffect(() => {
     if (!capturedPhoto && !result) {
+      // startCamera hanya menyetel state setelah getUserMedia selesai (async).
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       startCamera();
     }
     return () => {
@@ -218,12 +224,19 @@ export function StudentCheckIn() {
     setSubmitting(true);
     setSubmitError(null);
 
+    const resolvedKelasId =
+      queryKelasId ||
+      (activeGeofence?.kelasId && activeGeofence.kelasId !== "global"
+        ? activeGeofence.kelasId
+        : undefined);
+
     try {
       const res = await attendanceApi.checkIn({
         mahasiswaId: selectedMahasiswaId,
         photo: capturedPhoto,
         latitude: location.lat,
         longitude: location.lon,
+        kelasId: resolvedKelasId,
         notes: notes || undefined,
       });
 
