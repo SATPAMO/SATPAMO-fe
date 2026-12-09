@@ -19,6 +19,17 @@ export function Register() {
   const [mhsPassword, setMhsPassword] = useState("");
   const [showMhsPass, setShowMhsPass] = useState(false);
 
+  // Domain email pribadi (default Gmail). Bisa di-override lewat env saat presentasi.
+  const mailDomain = import.meta.env.VITE_MAIL_DOMAIN || "gmail.com";
+  const showMailHint = import.meta.env.VITE_SHOW_MAIL_HINT !== "false";
+
+  /** Gabungkan username lokal dengan domain bila mahasiswa hanya mengetik bagian depan. */
+  const resolveEmail = () => {
+    const value = mhsEmail.trim().toLowerCase();
+    if (!value) return "";
+    return value.includes("@") ? value : `${value}@${mailDomain}`;
+  };
+
   // Dosen fields
   const [username, setUsername] = useState("");
   const [dosenEmail, setDosenEmail] = useState("");
@@ -34,19 +45,26 @@ export function Register() {
   const handleSubmitMahasiswa = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+
+    if (!mhsEmail.includes("@")) {
+      setError(`Masukkan alamat email lengkap, contoh: ${mhsEmail.trim() || "budi.santoso"}@${mailDomain}`);
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await authApi.registerMahasiswa({
         nim: nim.trim(),
         name: fullName.trim(),
-        email: mhsEmail.trim() || undefined,
+        email: resolveEmail(),
         password: mhsPassword,
       });
       if (res.success) {
         setSuccess(true);
         setTimeout(() => navigate("/login"), 2000);
       } else {
-        setError(res.message || "Aktivasi gagal. Coba lagi.");
+        const firstError = res.errors?.[0]?.msg;
+        setError(firstError || res.message || "Aktivasi gagal. Coba lagi.");
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Tidak dapat terhubung ke server.");
@@ -193,19 +211,33 @@ export function Register() {
                       />
                     </div>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="mhs-email" className="text-slate-700 font-semibold text-xs">
-                        Email <span className="text-slate-400 font-normal">(Opsional)</span>
-                      </Label>
-                      <Input
-                        id="mhs-email"
-                        type="email"
-                        placeholder="email@mahasiswa.ac.id"
-                        value={mhsEmail}
-                        onChange={(e) => setMhsEmail(e.target.value)}
-                        className="glass-input rounded-xl"
-                      />
-                    </div>
+                    <fieldset className="rounded-xl border-2 border-sky-400/70 px-3 pb-2 pt-1">
+                      {showMailHint && (
+                        <legend className="px-1.5 text-[11px] font-bold text-sky-700">
+                          Create a {mailDomain} address
+                        </legend>
+                      )}
+                      <div className="relative">
+                        <input
+                          id="mhs-email"
+                          type="text"
+                          required
+                          value={mhsEmail}
+                          onChange={(e) => setMhsEmail(e.target.value)}
+                          placeholder="budi.santoso"
+                          autoComplete="email"
+                          className="w-full bg-transparent text-sm font-semibold text-slate-900 placeholder:text-slate-400 outline-none pr-24 py-1"
+                        />
+                        <span className="pointer-events-none absolute right-0 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-400 select-none">
+                          @{mailDomain}
+                        </span>
+                      </div>
+                    </fieldset>
+                    {showMailHint && (
+                      <p className="text-[11px] text-slate-500 font-medium -mt-1">
+                        You can use letters, numbers &amp; periods
+                      </p>
+                    )}
 
                     <div className="space-y-1.5">
                       <Label htmlFor="mhs-password" className="text-slate-700 font-semibold text-xs">Password</Label>

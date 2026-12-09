@@ -181,10 +181,30 @@ export const authApi = {
       body: JSON.stringify({ username, email, password }),
     }),
 
-  registerMahasiswa: (data: { nim: string; name: string; email?: string; password: string }) =>
-    request<{ mahasiswa: MahasiswaAccount; token: string }>('/auth/register-mahasiswa', {
+  registerMahasiswa: (data: { nim: string; name: string; email: string; password: string }) =>
+    request<{ mahasiswa: MahasiswaAccount; token: string; emailVerification: string }>(
+      '/auth/register-mahasiswa',
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }
+    ),
+
+  checkNim: (nim: string) =>
+    request<{
+      nim: string;
+      maskedName: string;
+      emailRegistered: boolean;
+      maskedEmail: string | null;
+    }>('/auth/check-nim', {
       method: 'POST',
-      body: JSON.stringify(data),
+      body: JSON.stringify({ nim }),
+    }),
+
+  verifyEmail: (token: string) =>
+    request<{ email: string }>('/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
     }),
 
   requestActivation: (nim: string) =>

@@ -139,8 +139,11 @@ export function Login() {
 
           <div className="mt-6 pt-4 border-t border-white/60 flex flex-col items-center gap-2 text-sm text-slate-600">
             <p>
-              Mahasiswa terdaftar di jadwal?{" "}
-              <Link to="/aktivasi" className="text-sky-600 font-bold hover:underline">
+              Mahasiswa belum aktivasi akun?{" "}
+              <Link
+                to="/register"
+                className="text-sky-600 font-bold hover:underline"
+              >
                 Aktivasi Akun
               </Link>
             </p>
