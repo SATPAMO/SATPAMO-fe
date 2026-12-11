@@ -853,11 +853,12 @@ export function AttendanceDashboard() {
   };
 
   const totalEnrolled = stats?.total ?? 42;
-  const hadirCount = stats?.present ?? 38;
-  const lateCount = stats?.late ?? 0;
+  // Mahasiswa LATE tetap sudah hadir, hanya tercatat terlambat.
+  const hadirCount = stats ? stats.present + stats.late : 38;
   const izinCount = stats?.izin ?? 2;
-  const belumCount = stats ? (stats.notRecorded ?? Math.max(0, totalEnrolled - hadirCount - lateCount - izinCount)) : 2;
-  const hadirPct = totalEnrolled > 0 ? Math.round(((hadirCount + lateCount) / totalEnrolled) * 100) : 90.5;
+  // Belum presensi = belum punya record sama sekali atau sudah ditandai ABSENT.
+  const belumCount = stats ? stats.notRecorded + stats.absent : 2;
+  const hadirPct = totalEnrolled > 0 ? Math.round((hadirCount / totalEnrolled) * 100) : 90.5;
   const kumulatif = 92.5;
 
   const criticalStudent = records.find((r) => r.status === "ABSENT") || null;
