@@ -212,6 +212,10 @@ export function StudentCheckIn() {
       setSubmitError("Silakan pilih mahasiswa.");
       return;
     }
+    if (activeGeofence?.sessionOpen === false) {
+      setSubmitError("Sesi presensi sudah ditutup untuk kelas ini.");
+      return;
+    }
     if (!capturedPhoto) {
       setSubmitError("Silakan ambil foto selfie terlebih dahulu.");
       return;
@@ -238,6 +242,9 @@ export function StudentCheckIn() {
         longitude: location.lon,
         kelasId: resolvedKelasId,
         notes: notes || undefined,
+        accuracy: location.accuracy,
+        deviceTimestamp: new Date().toISOString(),
+        isMocked: false,
       });
 
       if (res.success && res.data) {
@@ -437,25 +444,38 @@ export function StudentCheckIn() {
               {activeGeofence && (
                 <div
                   className={`p-3 rounded-xl border flex items-center gap-2.5 text-xs font-semibold ${
-                    activeGeofence.isActive
-                      ? "bg-emerald-50/80 border-emerald-300 text-emerald-950"
-                      : "bg-rose-50/80 border-rose-300 text-rose-950"
+                    activeGeofence.sessionOpen === false
+                      ? "bg-rose-50/80 border-rose-300 text-rose-950"
+                      : activeGeofence.isActive
+                        ? "bg-emerald-50/80 border-emerald-300 text-emerald-950"
+                        : "bg-amber-50/80 border-amber-300 text-amber-950"
                   }`}
                 >
                   <span
                     className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                      activeGeofence.isActive ? "bg-emerald-500 animate-pulse" : "bg-rose-500"
+                      activeGeofence.sessionOpen === false
+                        ? "bg-rose-500"
+                        : activeGeofence.isActive
+                          ? "bg-emerald-500 animate-pulse"
+                          : "bg-amber-500"
                     }`}
                   />
                   <div>
-                    {activeGeofence.isActive ? (
+                    {activeGeofence.sessionOpen === false ? (
+                      <span>
+                        Sesi Presensi Ditutup: {activeGeofence.closedAutomatically
+                          ? "jadwal kelas sudah berakhir"
+                          : "dosen telah menutup sesi"}
+                        . Mahasiswa tidak dapat presensi lagi hari ini.
+                      </span>
+                    ) : activeGeofence.isActive ? (
                       <span>
                         Sesi Presensi Aktif: Geofence dinyalakan oleh dosen dengan radius toleransi{" "}
                         <strong className="font-extrabold">{activeGeofence.radius}m</strong> ({activeGeofence.ruangan}).
                       </span>
                     ) : (
                       <span>
-                        Sesi Presensi Belum Dibuka: Area geofence dinonaktifkan oleh dosen. Mahasiswa belum dapat presensi.
+                        Bebas Lokasi: Area geofence dinonaktifkan oleh dosen. Presensi tetap dapat dilakukan dari mana saja.
                       </span>
                     )}
                   </div>

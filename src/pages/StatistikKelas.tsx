@@ -22,7 +22,8 @@ import {
   CheckCircle2,
   X,
   FileSpreadsheet,
-  Loader2
+  Loader2,
+  Users
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -311,6 +312,7 @@ export function StatistikKelas() {
     { icon: <Calendar className="w-4 h-4" />, label: "Jadwal Sesi", active: false, path: "/jadwal-sesi" },
     { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", active: false, path: "/manajemen-jadwal" },
     { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", active: true, path: "/statistik-kelas" },
+    { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", active: false, path: "/mahasiswa" },
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
   ];
 

@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   FileText,
   BookOpen,
+  Users,
   CalendarCheck,
   Save,
   FileSpreadsheet,
@@ -213,7 +214,6 @@ export const ManajemenJadwal = () => {
     errors: { kode?: string; jadwal?: string; reason: string; type?: string }[];
   } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [sendActivationEmail, setSendActivationEmail] = useState(true);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -244,11 +244,11 @@ export const ManajemenJadwal = () => {
   }, [fetchJadwal]);
 
   const handleDownloadTemplate = () => {
-    const csvHeader = "kode_kelas,nama_kelas,hari,jam_mulai,jam_selesai,ruangan,nim,nama_mahasiswa,jurusan,email\n";
+    const csvHeader = "kode_kelas,nama_kelas,hari,jam_mulai,jam_selesai,ruangan,nim,nama_mahasiswa,jurusan,semester\n";
     const sampleRows = [
-      "IF101,Algoritma Pemrograman,SENIN,08:00,10:30,Lab Komputer 1,202401001,Budi Santoso,Teknik Informatika,budi@kampus.ac.id",
-      "IF101,Algoritma Pemrograman,SENIN,08:00,10:30,Lab Komputer 1,202401002,Siti Aminah,Teknik Informatika,siti@kampus.ac.id",
-      "IF201,Basis Data,RABU,13:00,15:30,Ruang Teori 302,202401001,Budi Santoso,Teknik Informatika,budi@kampus.ac.id",
+      "IF101,Algoritma Pemrograman,SENIN,08:00,10:30,Lab Komputer 1,202401001,Budi Santoso,Teknik Informatika,1",
+      "IF101,Algoritma Pemrograman,SENIN,08:00,10:30,Lab Komputer 1,202401002,Siti Aminah,Teknik Informatika,1",
+      "IF201,Basis Data,RABU,13:00,15:30,Ruang Teori 302,202401001,Budi Santoso,Teknik Informatika,1",
     ].join("\n");
     const blob = new Blob([csvHeader + sampleRows], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -271,7 +271,7 @@ export const ManajemenJadwal = () => {
     setImportSummary(null);
 
     try {
-      const res = await kelasApi.importFile(importFile, sendActivationEmail);
+      const res = await kelasApi.importFile(importFile);
       if (res.success && res.data) {
         setImportSummary(res.data);
         showToast("Import data berhasil diproses!");
@@ -319,6 +319,7 @@ export const ManajemenJadwal = () => {
     { icon: <CalendarIcon className="w-4 h-4" />, label: "Jadwal Sesi", active: false, path: "/jadwal-sesi" },
     { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", active: true, path: "/manajemen-jadwal" },
     { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", active: false, path: "/statistik-kelas" },
+    { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", active: false, path: "/mahasiswa" },
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
   ];
 
@@ -1650,25 +1651,6 @@ export const ManajemenJadwal = () => {
                   </div>
                 )}
 
-                {/* Blast Email Activation Option */}
-                {!importSummary && (
-                  <div className="flex items-center gap-3 p-3.5 rounded-xl bg-blue-50/70 border border-blue-100 text-xs text-blue-950">
-                    <input
-                      id="blast-email-toggle"
-                      type="checkbox"
-                      checked={sendActivationEmail}
-                      onChange={(e) => setSendActivationEmail(e.target.checked)}
-                      className="w-4 h-4 rounded text-blue-600 focus:ring-blue-500 border-gray-300 cursor-pointer"
-                    />
-                    <label htmlFor="blast-email-toggle" className="cursor-pointer select-none">
-                      <span className="font-bold block text-blue-900">Kirim Email Aktivasi Otomatis</span>
-                      <span className="text-[11px] text-blue-700/80">
-                        Kirim tautan aktivasi langsung ke Gmail mahasiswa baru yang terdaftar di file.
-                      </span>
-                    </label>
-                  </div>
-                )}
-
                 {/* Import Summary Result Banner */}
                 {importSummary && (
                   <div className="space-y-3">
@@ -1677,7 +1659,7 @@ export const ManajemenJadwal = () => {
                         <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
                         <span>Import Berhasil Diselesaikan!</span>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center text-xs">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-xs">
                         <div className="bg-white/80 p-2 rounded-xl border border-emerald-200">
                           <p className="text-slate-500 text-[10px]">Kelas Dibuat</p>
                           <p className="font-extrabold text-base text-slate-800">{importSummary.classesCreated}</p>
@@ -1693,10 +1675,6 @@ export const ManajemenJadwal = () => {
                         <div className="bg-white/80 p-2 rounded-xl border border-emerald-200">
                           <p className="text-slate-500 text-[10px]">Mhs Terdaftar</p>
                           <p className="font-extrabold text-base text-slate-800">{importSummary.studentsEnrolled}</p>
-                        </div>
-                        <div className="bg-white/80 p-2 rounded-xl border border-emerald-200 col-span-2 sm:col-span-1">
-                          <p className="text-slate-500 text-[10px]">Email Aktivasi</p>
-                          <p className="font-extrabold text-base text-blue-700">{importSummary.emailsSent || 0}</p>
                         </div>
                       </div>
                     </div>

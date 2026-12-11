@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Bell,
   ArrowRight,
+  Users,
   Upload,
   Square,
   CheckCircle2,
@@ -34,6 +35,7 @@ import {
   kelasApi,
   notificationApi,
   type AttendanceRecord,
+  type GeofenceSession,
   type KelasItem,
 } from "../lib/api";
 import { TopHeaderBar } from "../components/TopHeaderBar";
@@ -78,6 +80,10 @@ const formatDate = (value: Date) =>
   }).format(value);
 
 const formatTime = (value: string) => value.replace(":", ".");
+
+/** 600 -> "10.00" untuk label jam dari backend (menit sejak 00:00 WIB). */
+const formatMinutesWib = (minutes: number) =>
+  `${pad(Math.floor(minutes / 60))}.${pad(minutes % 60)}`;
 
 const timeMinutes = (value: string) => {
   const [hour = "0", minute = "0"] = value.split(":");
@@ -131,9 +137,17 @@ export function JadwalSesi() {
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Jam berjalan: status jadwal dihitung ulang tiap 30 detik agar sesi
+  // otomatis "selesai" tepat saat jam jadwal berakhir, tanpa perlu refresh.
+  const [now, setNow] = useState(() => new Date());
+
   const [classes, setClasses] = useState<KelasItem[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [selectedKelasId, setSelectedKelasId] = useState("");
+  // Status sesi dari backend: sumber kebenaran kapan sesi dianggap mati.
+  const [classSession, setClassSession] = useState<GeofenceSession | null>(null);
+  // Pemicu muat ulang status sesi setelah dosen menutup/membuka sesi.
+  const [sessionRefreshKey, setSessionRefreshKey] = useState(0);
 
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -202,8 +216,44 @@ export function JadwalSesi() {
     };
   }, [fetchData]);
 
-  const todayKey = dateKey(new Date());
+  // Detak jam: status jadwal (ongoing/completed) ikut bergerak tanpa refresh.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const todayKey = dateKey(now);
   const selectedKelas = classes.find((item) => item.id === selectedKelasId) || classes[0] || null;
+  const activeKelasId = selectedKelas?.id ?? "";
+
+  // Ambil status sesi nyata dari backend tiap kali kelas aktif berubah, dan
+  // ulangi berkala supaya penutupan otomatis di server langsung terlihat.
+  useEffect(() => {
+    if (!activeKelasId) return;
+
+    let ignore = false;
+    const load = () => {
+      attendanceApi
+        .getActiveGeofence(activeKelasId)
+        .then((res) => {
+          if (!ignore && res.success && res.data) setClassSession(res.data);
+        })
+        .catch(() => {
+          /* status sesi opsional; biarkan nilai terakhir saat gagal. */
+        });
+    };
+
+    load();
+    const timer = setInterval(load, 30000);
+    return () => {
+      ignore = true;
+      clearInterval(timer);
+    };
+  }, [activeKelasId, sessionRefreshKey]);
+
+  // Hanya percaya status milik kelas yang sedang dipilih.
+  const liveSession =
+    classSession && classSession.kelasId === activeKelasId ? classSession : null;
 
   const selectedAttendance = useMemo(
     () => attendance.filter((record) => record.kelasId === selectedKelas?.id),
@@ -230,7 +280,6 @@ export function JadwalSesi() {
   }, [selectedAttendance]);
 
   const sessions = useMemo(() => {
-    const now = new Date();
     const today = dateKey(now);
     const currentMinutes = now.getHours() * 60 + now.getMinutes();
     const items: SessionItem[] = [];
@@ -251,8 +300,12 @@ export function JadwalSesi() {
         const isToday = key === today;
         const starts = timeMinutes(jadwal.jamMulai);
         const ends = timeMinutes(jadwal.jamSelesai);
-        const ongoing = isToday && currentMinutes >= starts && currentMinutes <= ends;
-        const completed = isToday && currentMinutes > ends;
+        // Status sesi hari ini diikuti dari backend: begitu server menutup sesi
+        // (otomatis di jam selesai atau manual oleh dosen), kartu ikut selesai.
+        const serverOpen = kelas.id === activeKelasId ? liveSession?.sessionOpen : undefined;
+        const withinSchedule = isToday && currentMinutes >= starts && currentMinutes <= ends;
+        const ongoing = withinSchedule && serverOpen !== false;
+        const completed = isToday && (currentMinutes > ends || serverOpen === false);
 
         items.push({
           id: String(jadwal.id),
@@ -277,7 +330,7 @@ export function JadwalSesi() {
     return items.sort(
       (a, b) => a.date.localeCompare(b.date) || a.timeRange.localeCompare(b.timeRange)
     );
-  }, [attendance, classes]);
+  }, [attendance, classes, now, activeKelasId, liveSession]);
 
   // Sesi lampau diambil dari catatan presensi agar riwayat tetap terlihat.
   const pastSessions = useMemo(() => {
@@ -319,7 +372,6 @@ export function JadwalSesi() {
     return items;
   }, [attendance, classes, todayKey]);
 
-  const activeKelasId = selectedKelas?.id ?? "";
   const classSessions = sessions.filter((session) => session.kelasId === activeKelasId);
   const classPastSessions = pastSessions.filter((session) => session.kelasId === activeKelasId);
   const todaySessions = classSessions.filter((session) => session.date === todayKey);
@@ -335,6 +387,57 @@ export function JadwalSesi() {
     : 0;
   const rosterCount =
     selectedKelas?.totalMahasiswa ?? selectedKelas?._count?.mahasiswas ?? 0;
+
+  // Ringkasan status sesi live dari backend: frontend tidak menghitung sendiri
+  // kapan sesi mati, cukup menampilkan apa yang dilaporkan server.
+  const sessionStatus = (() => {
+    if (!liveSession) return null;
+    const window = liveSession.sessionWindow;
+
+    if (liveSession.sessionOpen !== false) {
+      if (window?.status === "NO_SCHEDULE") {
+        return {
+          label: "Tidak ada jadwal hari ini",
+          tone: "idle" as const,
+          detail: "Kelas tanpa jadwal hari ini",
+        };
+      }
+      if (window?.status === "BEFORE" && window.startMinutes !== null) {
+        return {
+          label: `Sesi dibuka, jadwal ${formatMinutesWib(window.startMinutes)} WIB`,
+          tone: "open" as const,
+          detail: "Belum masuk jam kuliah",
+        };
+      }
+      return {
+        label: "Sesi dibuka",
+        tone: "open" as const,
+        detail: "Presensi menerima check-in",
+      };
+    }
+
+    const closedAt = liveSession.closedAt ? new Date(liveSession.closedAt) : null;
+    const jam =
+      closedAt && !Number.isNaN(closedAt.getTime())
+        ? new Intl.DateTimeFormat("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+            timeZone: "Asia/Jakarta",
+          }).format(closedAt)
+        : null;
+    if (liveSession.closedAutomatically) {
+      return {
+        label: jam ? `Ditutup otomatis ${jam} WIB` : "Ditutup otomatis",
+        tone: "closed" as const,
+        detail: "Sesi berakhir mengikuti jam jadwal",
+      };
+    }
+    return {
+      label: jam ? `Ditutup ${jam} WIB` : "Sesi ditutup",
+      tone: "closed" as const,
+      detail: "Ditutup manual oleh dosen",
+    };
+  })();
 
   const displayedSessions = (
     filterTab === "selesai"
@@ -355,6 +458,7 @@ export function JadwalSesi() {
     { icon: <CalendarIcon className="w-4 h-4" />, label: "Jadwal Sesi", path: "/jadwal-sesi" },
     { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", path: "/manajemen-jadwal" },
     { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", path: "/statistik-kelas" },
+    { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", path: "/mahasiswa" },
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", path: "/pengaturan-kuota" },
   ];
 
@@ -461,11 +565,13 @@ export function JadwalSesi() {
     try {
       const result = await attendanceApi.updateGeofenceSession({
         kelasId: selectedKelas?.id,
-        isActive: false,
+        sessionOpen: false,
         kelasNama: selectedKelas?.nama,
       });
       if (!result.success) throw new Error(result.message || "Gagal menutup sesi.");
       setShowCloseSessionModal(false);
+      setClassSession(result.data ?? null);
+      setSessionRefreshKey((key) => key + 1);
       showToast("Sesi presensi ditutup. Mahasiswa tidak dapat check-in lagi.");
     } catch (error) {
       showToast(errorMessage(error));
@@ -711,7 +817,7 @@ export function JadwalSesi() {
               <span className="text-3xl font-black text-slate-900">{todaySessions.length}</span>
               <span className="text-xs font-bold text-slate-700">sesi</span>
             </div>
-            <p className="text-[10px] text-slate-700 mt-3 font-semibold">{formatDate(new Date())}</p>
+            <p className="text-[10px] text-slate-700 mt-3 font-semibold">{formatDate(now)}</p>
           </div>
 
           <div className="glass-panel rounded-2xl p-4">
@@ -803,13 +909,34 @@ export function JadwalSesi() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 mb-1">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-800 font-bold border border-emerald-400/30">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        {latestSession
-                          ? `Presensi ${formatDate(asDate(latestSession.date))}`
-                          : "Belum ada presensi tercatat"}
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-bold border ${
+                          sessionStatus?.tone === "open"
+                            ? "bg-emerald-500/15 text-emerald-800 border-emerald-400/30"
+                            : sessionStatus?.tone === "closed"
+                              ? "bg-rose-500/15 text-rose-800 border-rose-400/30"
+                              : "bg-slate-500/10 text-slate-700 border-slate-400/30"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            sessionStatus?.tone === "open"
+                              ? "bg-emerald-500 animate-pulse"
+                              : sessionStatus?.tone === "closed"
+                                ? "bg-rose-500"
+                                : "bg-slate-400"
+                          }`}
+                        />
+                        {sessionStatus
+                          ? sessionStatus.label
+                          : latestSession
+                            ? `Presensi ${formatDate(asDate(latestSession.date))}`
+                            : "Belum ada presensi tercatat"}
                       </span>
-                      {latestSession && <span>{latestSession.total} catatan</span>}
+                      {sessionStatus && <span>{sessionStatus.detail}</span>}
+                      {!sessionStatus && latestSession && (
+                        <span>{latestSession.total} catatan</span>
+                      )}
                     </div>
                     <h3 className="text-base font-bold text-slate-900 truncate">
                       {selectedKelas?.nama ?? "Pilih kelas"}
@@ -864,11 +991,18 @@ export function JadwalSesi() {
                   </button>
                   <button
                     onClick={() => setShowCloseSessionModal(true)}
-                    disabled={!todaySessions.length}
+                    disabled={!todaySessions.length || liveSession?.sessionOpen === false}
+                    title={
+                      liveSession?.sessionOpen === false
+                        ? sessionStatus?.label
+                        : !todaySessions.length
+                          ? "Tidak ada sesi terjadwal hari ini"
+                          : "Tutup sesi presensi"
+                    }
                     className="ml-auto px-3.5 py-2.5 rounded-xl bg-rose-500/15 text-rose-800 border border-rose-300/40 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Square className="w-3 h-3 fill-current" />
-                    Tutup sesi
+                    {liveSession?.sessionOpen === false ? "Sesi sudah ditutup" : "Tutup sesi"}
                   </button>
                 </div>
               </div>
@@ -893,7 +1027,7 @@ export function JadwalSesi() {
                 <div className="glass-panel rounded-2xl p-6 text-center">
                   <p className="text-sm font-semibold text-slate-900">
                     {filterTab === "hariIni"
-                      ? `Tidak ada jadwal hari ini (${formatDate(new Date())}).`
+                      ? `Tidak ada jadwal hari ini (${formatDate(now)}).`
                       : filterTab === "selesai"
                         ? "Tidak ada sesi yang sudah selesai."
                         : "Belum ada jadwal tersimpan."}
@@ -926,6 +1060,21 @@ export function JadwalSesi() {
                           <div className="flex flex-wrap items-center gap-2 text-[11px] mb-1">
                             <span className="bg-sky-500/15 text-sky-900 font-bold px-2 py-0.5 rounded-full border border-sky-400/20">
                               {item.relativeTime}
+                            </span>
+                            <span
+                              className={`font-bold px-2 py-0.5 rounded-full border ${
+                                item.status === "ongoing"
+                                  ? "bg-emerald-500/15 text-emerald-800 border-emerald-400/30"
+                                  : item.status === "completed"
+                                    ? "bg-slate-500/10 text-slate-700 border-slate-400/30"
+                                    : "bg-amber-500/15 text-amber-900 border-amber-400/30"
+                              }`}
+                            >
+                              {item.status === "ongoing"
+                                ? "Berlangsung"
+                                : item.status === "completed"
+                                  ? "Selesai"
+                                  : "Akan datang"}
                             </span>
                             <span className="text-slate-600 font-medium">
                               {item.dateStr} · {item.timeRange}
@@ -1006,11 +1155,18 @@ export function JadwalSesi() {
                   const isToday = key === todayKey;
                   const hasSession = sessionDates.has(key);
                   return (
-                    <span key={`${key}-${index}`} className="py-1">
+                    <span
+                      key={`${key}-${index}`}
+                      className="py-1 inline-flex flex-col items-center gap-0.5"
+                      title={[
+                        isToday ? "Hari ini" : null,
+                        hasSession ? "Ada sesi presensi" : null,
+                      ].filter(Boolean).join(" • ") || undefined}
+                    >
                       <span
                         className={`inline-flex w-7 h-7 rounded-lg items-center justify-center ${
                           isToday
-                            ? "bg-sky-500 text-white font-bold shadow-xs"
+                            ? "bg-sky-500 text-white font-bold shadow-xs ring-2 ring-amber-400 ring-inset"
                             : hasSession
                               ? "bg-amber-400 text-slate-900 font-bold"
                               : ""
@@ -1018,12 +1174,18 @@ export function JadwalSesi() {
                       >
                         {day ?? ""}
                       </span>
+                      <span
+                        aria-hidden
+                        className={`w-1 h-1 rounded-full ${
+                          hasSession ? "bg-amber-500" : "bg-transparent"
+                        }`}
+                      />
                     </span>
                   );
                 })}
               </div>
 
-              <div className="flex items-center justify-center gap-4 mt-3 pt-2.5 border-t border-slate-300/40 text-[10px] font-semibold text-slate-600">
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 mt-3 pt-2.5 border-t border-slate-300/40 text-[10px] font-semibold text-slate-600">
                 <div className="flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-sky-500" />
                   <span>Hari ini</span>
@@ -1031,6 +1193,10 @@ export function JadwalSesi() {
                 <div className="flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-amber-400" />
                   <span>Ada sesi</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-sky-500 ring-2 ring-amber-400 ring-inset" />
+                  <span>Hari ini & ada sesi</span>
                 </div>
               </div>
             </div>

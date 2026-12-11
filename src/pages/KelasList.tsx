@@ -2,14 +2,20 @@ import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  BookOpen, Plus, Calendar, Users, CheckCircle,
+  BookOpen, BookMarked, Plus, Calendar, Users, CheckCircle,
   Trash2, ChevronRight, RefreshCw, AlertCircle, X
 } from "lucide-react";
 import { Navbar } from "../components/Navbar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Label } from "../components/ui/label";
-import { kelasApi, type KelasItem, type HariType } from "../lib/api";
+import {
+  kelasApi,
+  matakuliahApi,
+  type KelasItem,
+  type MataKuliahItem,
+  type HariType,
+} from "../lib/api";
 
 const hariOptions: HariType[] = ["SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU"];
 
@@ -23,6 +29,8 @@ export function KelasList() {
   const [kode, setKode] = useState("");
   const [nama, setNama] = useState("");
   const [deskripsi, setDeskripsi] = useState("");
+  const [selectedMatkulId, setSelectedMatkulId] = useState("");
+  const [matkulList, setMatkulList] = useState<MataKuliahItem[]>([]);
   const [hari, setHari] = useState<HariType>("SENIN");
   const [jamMulai, setJamMulai] = useState("08:00");
   const [jamSelesai, setJamSelesai] = useState("10:30");
@@ -55,10 +63,19 @@ export function KelasList() {
     fetchKelas();
   }, [fetchKelas]);
 
+  useEffect(() => {
+    matakuliahApi
+      .getAll()
+      .then((res) => {
+        if (res.success && res.data) setMatkulList(res.data);
+      })
+      .catch(() => setMatkulList([]));
+  }, []);
+
   const handleCreateKelas = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!kode.trim() || !nama.trim()) {
-      setFormError("Kode dan Nama Kelas wajib diisi.");
+    if (!kode.trim() || (!nama.trim() && !selectedMatkulId)) {
+      setFormError("Kode kelas dan nama mata kuliah wajib diisi.");
       return;
     }
     setSaving(true);
@@ -66,8 +83,9 @@ export function KelasList() {
     try {
       const res = await kelasApi.create({
         kode: kode.trim().toUpperCase(),
-        nama: nama.trim(),
+        nama: nama.trim() || undefined,
         deskripsi: deskripsi.trim() || undefined,
+        mataKuliahId: selectedMatkulId || undefined,
         jadwals: [
           {
             hari,
@@ -82,6 +100,7 @@ export function KelasList() {
         setKode("");
         setNama("");
         setDeskripsi("");
+        setSelectedMatkulId("");
         setRuangan("");
         fetchKelas();
       } else {
@@ -215,8 +234,16 @@ export function KelasList() {
                     <h3 className="font-bold text-slate-900 text-lg group-hover:text-sky-600 transition-colors line-clamp-1">
                       {k.nama}
                     </h3>
+                    {k.mataKuliah && (
+                      <div className="flex items-center gap-1.5 mt-1">
+                        <BookMarked className="w-3 h-3 text-sky-500" />
+                        <span className="text-[11px] font-semibold text-sky-700">
+                          {k.mataKuliah.kode} · {k.mataKuliah.sks} SKS
+                        </span>
+                      </div>
+                    )}
                     <p className="text-xs text-slate-600 mt-1 line-clamp-2">
-                      {"Tidak ada deskripsi mata kuliah."}
+                      {k.deskripsi || "Tidak ada deskripsi mata kuliah."}
                     </p>
                   </div>
 
@@ -313,6 +340,33 @@ export function KelasList() {
                     </div>
                   )}
 
+                  <div className="space-y-1.5">
+                    <Label htmlFor="matkul" className="text-xs font-semibold text-slate-700">
+                      Mata Kuliah (Opsional)
+                    </Label>
+                    <select
+                      id="matkul"
+                      value={selectedMatkulId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setSelectedMatkulId(id);
+                        const mk = matkulList.find((m) => m.id === id);
+                        if (mk) setNama(mk.nama);
+                      }}
+                      className="w-full h-9 rounded-xl border border-white/80 bg-white/60 px-3 py-1 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-sky-400"
+                    >
+                      <option value="">— Tidak ditautkan (isi nama manual) —</option>
+                      {matkulList.map((mk) => (
+                        <option key={mk.id} value={mk.id}>
+                          {mk.nama} ({mk.kode}) · {mk.sks} SKS
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-slate-500">
+                      Pilih dari katalog agar kelas terhubung ke mata kuliah. Nama terisi otomatis.
+                    </p>
+                  </div>
+
                   <div className="grid grid-cols-3 gap-3">
                     <div className="space-y-1.5 col-span-1">
                       <Label htmlFor="kode" className="text-xs font-semibold text-slate-700">
@@ -329,7 +383,7 @@ export function KelasList() {
                     </div>
                     <div className="space-y-1.5 col-span-2">
                       <Label htmlFor="nama" className="text-xs font-semibold text-slate-700">
-                        Nama Mata Kuliah *
+                        Nama Kelas / Mata Kuliah *
                       </Label>
                       <Input
                         id="nama"

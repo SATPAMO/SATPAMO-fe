@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   ArrowLeft, Calendar, Users, Plus, Trash2,
   UserPlus, Search, AlertCircle, X, CheckCircle,
-  RefreshCw, Clock, CheckCircle2,
+  RefreshCw, Clock, CheckCircle2, BookMarked,
   CalendarDays, Image as ImageIcon, Upload, FileSpreadsheet, Download
 } from "lucide-react";
 import { Navbar } from "../components/Navbar";
@@ -16,11 +16,13 @@ import {
 } from "../components/ui/table";
 import {
   kelasApi,
+  mahasiswaApi,
   type KelasDetail as KelasDetailType,
   type HariType,
   type EnrolledMahasiswa,
   type JadwalItem,
-  type LatestAttendanceRecord
+  type LatestAttendanceRecord,
+  type MahasiswaListRow
 } from "../lib/api";
 
 const hariOptions: HariType[] = ["SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU", "MINGGU"];
@@ -44,12 +46,15 @@ export function KelasDetail() {
   const [showAddMhsModal, setShowAddMhsModal] = useState(false);
   const [addMode, setAddMode] = useState<"single" | "bulk" | "csv">("single");
   // CSV Import state
-  const [csvPreview, setCsvPreview] = useState<{ nim: string; name: string; email?: string; jurusan: string; semester: number }[]>([]);
+  const [csvPreview, setCsvPreview] = useState<{ nim: string; name: string; jurusan: string; semester: number }[]>([]);
   const [csvError, setCsvError] = useState<string | null>(null);
   const [csvFileName, setCsvFileName] = useState<string>("");
   const [csvImportResult, setCsvImportResult] = useState<string | null>(null);
   const [inputNim, setInputNim] = useState("");
   const [bulkNims, setBulkNims] = useState("");
+  const [studentOptions, setStudentOptions] = useState<MahasiswaListRow[]>([]);
+  const [studentSearch, setStudentSearch] = useState("");
+  const [loadingStudents, setLoadingStudents] = useState(false);
   const [savingMhs, setSavingMhs] = useState(false);
   const [mhsError, setMhsError] = useState<string | null>(null);
   const [mhsSuccess, setMhsSuccess] = useState<string | null>(null);
@@ -94,16 +99,21 @@ export function KelasDetail() {
 
   const handleAddSingleMhs = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id || !inputNim.trim()) return;
+    await addStudentByNim(inputNim);
+  };
+
+  const addStudentByNim = async (nimRaw: string) => {
+    const nim = nimRaw.trim();
+    if (!id || !nim) return;
 
     setSavingMhs(true);
     setMhsError(null);
     setMhsSuccess(null);
 
     try {
-      const res = await kelasApi.addMahasiswa(id, { nim: inputNim.trim() });
+      const res = await kelasApi.addMahasiswa(id, { nim });
       if (res.success) {
-        setMhsSuccess(res.message || `Mahasiswa dengan NIM ${inputNim.trim()} berhasil ditambahkan!`);
+        setMhsSuccess(res.message || `Mahasiswa dengan NIM ${nim} berhasil ditambahkan!`);
         setInputNim("");
         fetchDetail(true);
       } else {
@@ -115,6 +125,27 @@ export function KelasDetail() {
       setSavingMhs(false);
     }
   };
+
+  useEffect(() => {
+    if (!showAddMhsModal) return;
+    let ignore = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoadingStudents(true);
+    mahasiswaApi
+      .getAll()
+      .then((res) => {
+        if (!ignore && res.success && res.data) setStudentOptions(res.data);
+      })
+      .catch(() => {
+        if (!ignore) setStudentOptions([]);
+      })
+      .finally(() => {
+        if (!ignore) setLoadingStudents(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [showAddMhsModal]);
 
   const handleAddBulkMhs = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,8 +185,8 @@ export function KelasDetail() {
 
   // ── CSV Helpers ─────────────────────────────────────────────────────────────
   const handleDownloadTemplate = () => {
-    const header = "nim,nama,email,jurusan,semester";
-    const sample = "2021001001,Budi Santoso,budi@mhs.ac.id,Teknik Informatika,3";
+    const header = "nim,nama,jurusan,semester";
+    const sample = "2021001001,Budi Santoso,Teknik Informatika,3";
     const blob = new Blob([header + "\n" + sample], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -186,7 +217,6 @@ export function KelasDetail() {
 
       const nimIdx = headers.findIndex((h) => h === "nim");
       const namaIdx = headers.findIndex((h) => h === "nama" || h === "name");
-      const emailIdx = headers.findIndex((h) => h === "email");
       const jurusanIdx = headers.findIndex((h) => h === "jurusan");
       const semesterIdx = headers.findIndex((h) => h === "semester");
 
@@ -195,7 +225,7 @@ export function KelasDetail() {
         return;
       }
 
-      const parsed: { nim: string; name: string; email?: string; jurusan: string; semester: number }[] = [];
+      const parsed: { nim: string; name: string; jurusan: string; semester: number }[] = [];
       for (let i = 1; i < lines.length; i++) {
         const cols = lines[i].split(delimiter).map((c) => c.trim().replace(/^"|"$/g, ""));
         const nim = cols[nimIdx] || "";
@@ -205,7 +235,6 @@ export function KelasDetail() {
         parsed.push({
           nim,
           name,
-          email: emailIdx !== -1 ? cols[emailIdx] || undefined : undefined,
           jurusan,
           semester: semesterIdx !== -1 ? parseInt(cols[semesterIdx]) || 1 : 1,
         });
@@ -395,6 +424,20 @@ export function KelasDetail() {
       (m.jurusan || "").toLowerCase().includes(searchMhs.toLowerCase())
   );
 
+  const enrolledNimSet = new Set(mahasiswas.map((m) => m.nim));
+  const filteredStudentOptions = studentOptions
+    .filter((s) => !enrolledNimSet.has(s.nim))
+    .filter((s) => {
+      const q = studentSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        (s.name || "").toLowerCase().includes(q) ||
+        (s.nim || "").toLowerCase().includes(q) ||
+        (s.jurusan || "").toLowerCase().includes(q)
+      );
+    })
+    .slice(0, 8);
+
   return (
     <div className="min-h-screen text-slate-800 relative overflow-hidden satpamo-page-bg font-sans pb-20">
       {/* Decorative ambient blobs */}
@@ -439,6 +482,12 @@ export function KelasDetail() {
               <span className="font-mono text-xs font-extrabold px-3 py-1 rounded-xl bg-sky-100/70 text-sky-800 border border-sky-200/80 shadow-xs">
                 {kelas.kode}
               </span>
+              {kelas.mataKuliah && (
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-xl bg-indigo-100/70 text-indigo-800 border border-indigo-200/80 flex items-center gap-1">
+                  <BookMarked className="w-3.5 h-3.5" />
+                  {kelas.mataKuliah.nama} · {kelas.mataKuliah.sks} SKS
+                </span>
+              )}
               <span className="text-xs text-slate-600 bg-white/60 border border-white/80 px-2.5 py-1 rounded-xl font-medium">
                 Dosen: <strong className="text-slate-800">{kelas.dosen?.username || `Dosen #${kelas.dosenId}`}</strong>
               </span>
@@ -1004,6 +1053,58 @@ export function KelasDetail() {
                         <p className="text-[11px] text-slate-500">
                           Mahasiswa harus sudah terdaftar di master database kampus.
                         </p>
+                      </div>
+
+                      <div className="space-y-2 pt-1">
+                        <Label className="text-xs font-bold text-slate-700">
+                          Atau pilih dari data mahasiswa
+                        </Label>
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                          <Input
+                            placeholder="Cari nama atau NIM..."
+                            value={studentSearch}
+                            onChange={(e) => setStudentSearch(e.target.value)}
+                            className="pl-8 h-8 text-xs glass-input rounded-xl"
+                          />
+                        </div>
+                        <div className="max-h-44 overflow-y-auto rounded-xl border border-white/80 bg-white/40 divide-y divide-slate-100">
+                          {loadingStudents ? (
+                            <p className="px-3 py-3 text-[11px] text-slate-400">
+                              Memuat data mahasiswa...
+                            </p>
+                          ) : filteredStudentOptions.length === 0 ? (
+                            <p className="px-3 py-3 text-[11px] text-slate-400">
+                              Tidak ada mahasiswa yang cocok atau semuanya sudah terdaftar.
+                            </p>
+                          ) : (
+                            filteredStudentOptions.map((s) => (
+                              <div
+                                key={s.id}
+                                className="flex items-center justify-between gap-2 px-3 py-2"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-800 truncate">
+                                    {s.name}
+                                  </p>
+                                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                                    {s.nim} · {s.jurusan} (Smtr {s.semester})
+                                  </p>
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={savingMhs}
+                                  onClick={() => addStudentByNim(s.nim)}
+                                  className="shrink-0 h-7 px-2 text-[11px] rounded-lg"
+                                >
+                                  Tambah
+                                </Button>
+                              </div>
+                            ))
+                          )}
+                        </div>
                       </div>
 
                       <div className="flex items-center justify-end gap-2 pt-2">

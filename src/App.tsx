@@ -5,11 +5,14 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 
 const Login = lazy(() => import("./pages/Login").then((m) => ({ default: m.Login })));
 const Register = lazy(() => import("./pages/Register").then((m) => ({ default: m.Register })));
-const AktivasiAkun = lazy(() => import("./pages/AktivasiAkun").then((m) => ({ default: m.AktivasiAkun })));
+const VerifikasiEmail = lazy(() =>
+  import("./pages/VerifikasiEmail").then((m) => ({ default: m.VerifikasiEmail }))
+);
 const AttendanceDashboard = lazy(() =>
   import("./pages/AttendanceDashboard").then((m) => ({ default: m.AttendanceDashboard }))
 );
 const KelasList = lazy(() => import("./pages/KelasList").then((m) => ({ default: m.KelasList })));
+const MataKuliah = lazy(() => import("./pages/MataKuliah").then((m) => ({ default: m.MataKuliah })));
 const KelasDetail = lazy(() => import("./pages/KelasDetail").then((m) => ({ default: m.KelasDetail })));
 const KelasAttendance = lazy(() =>
   import("./pages/KelasAttendance").then((m) => ({ default: m.KelasAttendance }))
@@ -26,6 +29,9 @@ const StatistikKelas = lazy(() =>
 );
 const PengaturanKuota = lazy(() =>
   import("./pages/PengaturanKuota").then((m) => ({ default: m.PengaturanKuota }))
+);
+const DataMahasiswa = lazy(() =>
+  import("./pages/DataMahasiswa").then((m) => ({ default: m.DataMahasiswa }))
 );
 
 function PageLoading() {
@@ -44,9 +50,15 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />
-            <Route path="/aktivasi" element={<AktivasiAkun />} />
-            <Route path="/activate" element={<AktivasiAkun />} />
-            <Route path="/absen" element={<StudentCheckIn />} />
+            <Route path="/verifikasi-email" element={<VerifikasiEmail />} />
+            <Route
+              path="/absen"
+              element={
+                <ProtectedRoute>
+                  <StudentCheckIn />
+                </ProtectedRoute>
+              }
+            />
             
             {/* Protected Dosen Routes */}
             <Route
@@ -126,6 +138,30 @@ function App() {
               element={
                 <ProtectedRoute>
                   <KelasList />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/mata-kuliah"
+              element={
+                <ProtectedRoute>
+                  <MataKuliah />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/mahasiswa"
+              element={
+                <ProtectedRoute>
+                  <DataMahasiswa />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/data-mahasiswa"
+              element={
+                <ProtectedRoute>
+                  <DataMahasiswa />
                 </ProtectedRoute>
               }
             />

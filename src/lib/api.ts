@@ -29,6 +29,8 @@ export interface ApiResponse<T = unknown> {
   data?: T;
   errors?: { msg: string; path: string }[];
   verification?: AttendanceVerification;
+  /** Kode kesalahan mesin, mis. INVALID_REGISTRATION_CODE. */
+  code?: string;
 }
 
 export interface DosenUser {
@@ -47,10 +49,13 @@ export interface MahasiswaSimple {
   semester: number;
 }
 
-/** Akun mahasiswa yang dikembalikan endpoint aktivasi/registrasi. */
-export interface MahasiswaAccount extends MahasiswaSimple {
+/** Baris tabel manajemen mahasiswa (GET /mahasiswa). */
+export interface MahasiswaListRow extends MahasiswaSimple {
   email: string | null;
   createdAt: string;
+  /** Diaktivasi = password sudah dibuat. Email saja tidak cukup. */
+  isActivated: boolean;
+  emailVerifiedAt: string | null;
 }
 
 /** Satu baris yang gagal diproses saat import data mahasiswa. */
@@ -81,7 +86,7 @@ export interface AttendanceRecord {
   date: string;
   checkIn: string | null;
   checkOut: string | null;
-  status: "PRESENT" | "LATE" | "ABSENT" | "IZIN";
+  status: "PRESENT" | "LATE" | "ABSENT" | "IZIN" | "SAKIT";
   pertemuanKe?: number | null;
   notes: string | null;
   photo?: string | null;
@@ -102,15 +107,28 @@ export interface AttendanceStats {
   notRecorded: number;
 }
 
+export interface GeofenceSessionWindow {
+  status: "NO_SCHEDULE" | "BEFORE" | "OPEN" | "CLOSED";
+  hari: string;
+  nowMinutes: number;
+  startMinutes: number | null;
+  endMinutes: number | null;
+}
+
 export interface GeofenceSession {
   isActive: boolean;
+  sessionOpen: boolean;
   latitude: number;
   longitude: number;
   radius: number;
   ruangan: string;
   kelasId: string;
+  pertemuanKe?: number;
   updatedAt: string;
   qrIntervalSeconds?: number;
+  closedAutomatically?: boolean;
+  closedAt?: string | null;
+  sessionWindow?: GeofenceSessionWindow | null;
 }
 
 export interface AiInsight {
@@ -175,71 +193,25 @@ export const authApi = {
       body: JSON.stringify({ email, password }),
     }),
 
-  register: (username: string, email: string, password: string) =>
+  register: (username: string, email: string, password: string, registrationCode: string) =>
     request<{ dosen: DosenUser; token: string }>("/auth/register", {
       method: "POST",
-      body: JSON.stringify({ username, email, password }),
+      body: JSON.stringify({ username, email, password, registrationCode }),
     }),
 
-  registerMahasiswa: (data: { nim: string; name: string; email: string; password: string }) =>
-    request<{ mahasiswa: MahasiswaAccount; token: string; emailVerification: string }>(
-      '/auth/register-mahasiswa',
-      {
-        method: 'POST',
-        body: JSON.stringify(data),
-      }
-    ),
-
-  checkNim: (nim: string) =>
-    request<{
-      nim: string;
-      maskedName: string;
-      emailRegistered: boolean;
-      maskedEmail: string | null;
-    }>('/auth/check-nim', {
-      method: 'POST',
-      body: JSON.stringify({ nim }),
-    }),
-
+  /** Verifikasi kepemilikan email lewat token dari tautan aktivasi. */
   verifyEmail: (token: string) =>
-    request<{ email: string }>('/auth/verify-email', {
-      method: 'POST',
+    request<{ email: string; verified?: boolean }>("/auth/verify-email", {
+      method: "POST",
       body: JSON.stringify({ token }),
     }),
 
-  requestActivation: (nim: string) =>
-    request<{
-      nim: string;
-      email: string;
-      expiresIn: string;
-      devMode?: boolean;
-      devActivationUrl?: string;
-    }>('/auth/request-activation', {
-      method: 'POST',
-      body: JSON.stringify({ nim }),
-    }),
-
-  verifyActivationToken: (token: string) =>
-    request<{
-      id: string;
-      nim: string;
-      name: string;
-      email: string | null;
-      jurusan: string;
-      semester: number;
-    }>('/auth/verify-activation-token', {
-      method: 'POST',
-      body: JSON.stringify({ token }),
-    }),
-
-  activate: (token: string, password: string) =>
-    request<{
-      mahasiswa: MahasiswaAccount;
-      token: string;
-    }>('/auth/activate', {
-      method: 'POST',
-      body: JSON.stringify({ token, password }),
-    }),
+  /** Kirim ulang tautan verifikasi untuk akun yang sudah aktivasi tapi belum verifikasi. */
+  resendVerification: (nim: string, password: string) =>
+    request<{ email: string; emailVerification: string; devVerificationUrl?: string }>(
+      "/auth/resend-verification",
+      { method: "POST", body: JSON.stringify({ nim, password }) }
+    ),
 
   me: () => request<{ dosen: DosenUser }>("/auth/me"),
 };
@@ -263,6 +235,8 @@ export const attendanceApi = {
     status?: string;
     search?: string;
     kelasId?: string;
+    /** Filter riwayat satu mahasiswa. */
+    mahasiswaId?: string;
     all?: boolean | string;
     page?: number;
     limit?: number;
@@ -283,6 +257,9 @@ export const attendanceApi = {
     kelasId?: string;
     pertemuanKe?: number;
     notes?: string;
+    accuracy?: number;
+    deviceTimestamp?: string;
+    isMocked?: boolean;
   }) =>
     request<AttendanceRecord>("/attendance/check-in", {
       method: "POST",
@@ -314,7 +291,8 @@ export const attendanceApi = {
     request<GeofenceSession>(`/attendance/session/geofence${kelasId ? `?kelasId=${kelasId}` : ""}`),
 
   updateGeofenceSession: (data: {
-    isActive: boolean;
+    isActive?: boolean;
+    sessionOpen?: boolean;
     radius?: number;
     latitude?: number;
     longitude?: number;
@@ -324,6 +302,7 @@ export const attendanceApi = {
     qrNonce?: string;
     qrTimestamp?: number;
     kelasNama?: string;
+    pertemuanKe?: number;
   }) =>
     request<GeofenceSession>("/attendance/session/geofence", {
       method: "POST",
@@ -333,18 +312,32 @@ export const attendanceApi = {
 
 // --- Mahasiswa API -----------------------------------------------------------
 
-export const mahasiswaApi = {
-  getPublicList: () =>
+export const mahasiswaApi = {  getPublicList: () =>
     request<MahasiswaSimple[]>("/mahasiswa/public"),
 
-  importCsv: (students: { nim: string; name: string; email?: string; jurusan: string; semester: number }[]) =>
+  /**
+   * Import mahasiswa ke database master tanpa mendaftarkan ke kelas.
+   * Kolom `email` sengaja tidak dikirim: email pribadi hanya diisi
+   * mahasiswa sendiri di aplikasi mobile.
+   */
+  importCsv: (students: { nim: string; name: string; jurusan: string; semester: number }[]) =>
     request<{ inserted: number; updated: number; errors: ImportRowError[] }>('/mahasiswa/import-csv', {
       method: 'POST',
       body: JSON.stringify({ students }),
     }),
 
+  /** Import mahasiswa dari file .xlsx / .xls / .csv (multipart field 'file'). */
+  importFile: async (file: File) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    return request<{ inserted: number; updated: number; errors: ImportRowError[] }>(
+      "/mahasiswa/import-file",
+      { method: "POST", body: formData }
+    );
+  },
+
   getAll: (params?: { search?: string; jurusan?: string; semester?: string }) => {
-    return request<MahasiswaSimple[]>(`/mahasiswa${buildQueryString(params)}`);
+    return request<MahasiswaListRow[]>(`/mahasiswa${buildQueryString(params)}`);
   },
 };
 
@@ -438,11 +431,32 @@ export interface JadwalInput {
   ruangan?: string;
 }
 
-export interface KelasCreatePayload {
+export interface MataKuliahItem {
+  id: string;
   kode: string;
   nama: string;
+  sks: number;
+  jurusan?: string | null;
+  semester?: number | null;
+  totalKelas?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface MataKuliahPayload {
+  kode: string;
+  nama: string;
+  sks?: number;
+  jurusan?: string;
+  semester?: number | null;
+}
+
+export interface KelasCreatePayload {
+  kode: string;
+  nama?: string;
   deskripsi?: string;
   dosenId?: string;
+  mataKuliahId?: string;
   jadwals?: JadwalInput[];
 }
 
@@ -450,6 +464,7 @@ export interface KelasUpdatePayload {
   kode?: string;
   nama?: string;
   deskripsi?: string;
+  mataKuliahId?: string | null;
 }
 
 export interface KelasItem {
@@ -461,6 +476,7 @@ export interface KelasItem {
   semester?: string;
   tahunAjaran?: string;
   isActive?: boolean;
+  mataKuliah?: MataKuliahItem | null;
   createdAt: string;
   updatedAt?: string;
   jadwal?: JadwalItem[];
@@ -554,6 +570,7 @@ export interface ClassAttendanceStudent {
   checkOut?: string | null;
   status: string;
   photo?: string | null;
+  hasPhoto?: boolean;
   notes?: string | null;
   location?: { lat: number; lng: number };
   latitude?: number | null;
@@ -582,6 +599,40 @@ export interface ClassAttendanceResponse {
   students: ClassAttendanceStudent[];
   data?: ClassAttendanceStudent[];
 }
+
+export interface AttendanceFeedItem {
+  id: string;
+  mahasiswaId: string;
+  nim: string | null;
+  name: string;
+  checkIn: string | null;
+  status: string;
+  distance: number | null;
+  isLocationValid: boolean;
+  hasPhoto: boolean;
+}
+
+export interface AttendanceFeedResponse {
+  date: string;
+  pertemuanKe: number | null;
+  feed: AttendanceFeedItem[];
+}
+
+export const matakuliahApi = {
+  getAll: async (params?: { search?: string; jurusan?: string; semester?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.jurusan) qs.set("jurusan", params.jurusan);
+    if (params?.semester) qs.set("semester", String(params.semester));
+    return request<MataKuliahItem[]>(`/matakuliah${qs.toString() ? "?" + qs.toString() : ""}`);
+  },
+  create: async (data: MataKuliahPayload) =>
+    request<MataKuliahItem>("/matakuliah", { method: "POST", body: JSON.stringify(data) }),
+  update: async (id: number | string, data: MataKuliahPayload) =>
+    request<MataKuliahItem>(`/matakuliah/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+  delete: async (id: number | string) =>
+    request(`/matakuliah/${id}`, { method: "DELETE" }),
+};
 
 export const kelasApi = {
   getAll: async () => request<KelasItem[]>("/kelas"),
@@ -621,19 +672,37 @@ export const kelasApi = {
     if (params?.jadwalId) qs.set("jadwalId", String(params.jadwalId));
     return request<ClassAttendanceResponse>(`/kelas/${kelasId}/attendance${qs.toString() ? "?" + qs.toString() : ""}`);
   },
+
+  /** Feed aktivitas presensi sesi berjalan (hanya yang sudah check-in, tanpa base64 foto). */
+  getAttendanceFeed: async (
+    kelasId: number | string,
+    params?: { date?: string; pertemuanKe?: number; limit?: number }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set("date", params.date);
+    if (params?.pertemuanKe) qs.set("pertemuanKe", String(params.pertemuanKe));
+    if (params?.limit) qs.set("limit", String(params.limit));
+    return request<AttendanceFeedResponse>(`/kelas/${kelasId}/attendance/feed${qs.toString() ? "?" + qs.toString() : ""}`);
+  },
+
+  /** Foto bukti presensi diambil on-demand agar payload polling tetap ringan. */
+  getAttendancePhoto: async (kelasId: number | string, attendanceId: string) =>
+    request<{ photo: string | null }>(`/kelas/${kelasId}/attendance/${attendanceId}/photo`),
   
-  importMahasiswaCsv: async (kelasId: number | string, students: { nim: string; name: string; email?: string; jurusan: string; semester: number }[]) =>
+  importMahasiswaCsv: async (kelasId: number | string, students: { nim: string; name: string; jurusan: string; semester: number }[]) =>
     request<{ imported: number; updated: number; enrolled: number; alreadyEnrolled: number; errors: ImportRowError[] }>(`/kelas/${kelasId}/mahasiswa/import-csv`, {
       method: 'POST',
       body: JSON.stringify({ students }),
     }),
 
-  importFile: async (file: File, sendActivationEmail: boolean = false) => {
+  /**
+   * Import kelas + jadwal + mahasiswa dari file .xlsx/.xls/.csv.
+   * Email aktivasi tidak pernah dikirim dari sini: mahasiswa mengaktifkan
+   * akunnya sendiri lewat aplikasi mobile.
+   */
+  importFile: async (file: File) => {
     const formData = new FormData();
     formData.append("file", file);
-    if (sendActivationEmail) {
-      formData.append("sendActivationEmail", "true");
-    }
     return request<{
       totalRows: number;
       classesProcessed: number;
@@ -644,7 +713,6 @@ export const kelasApi = {
       studentsUpdated: number;
       studentsEnrolled: number;
       alreadyEnrolled: number;
-      emailsSent?: number;
       errors: { kode?: string; jadwal?: string; reason: string; type?: string }[];
     }>("/kelas/import-file", {
       method: "POST",

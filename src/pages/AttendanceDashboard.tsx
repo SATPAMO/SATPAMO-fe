@@ -37,6 +37,7 @@ import {
   kelasApi,
   type AttendanceRecord,
   type AttendanceStats,
+  type AttendanceFeedItem,
   type ClassAttendanceStudent,
   type KelasItem,
 } from "../lib/api";
@@ -91,6 +92,16 @@ function formatTime(isoStr: string | null): string {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
+    hour12: false,
+  });
+}
+
+/** Jam WIB dari sebuah timestamp ISO, tanpa detik. */
+function formatClock(isoStr: string | null): string {
+  if (!isoStr) return "--:--";
+  return new Date(isoStr).toLocaleTimeString("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
     hour12: false,
   });
 }
@@ -173,6 +184,9 @@ export function AttendanceDashboard() {
 
   // --- Geofence State ---
   const [isGeofenceActive, setIsGeofenceActive] = useState<boolean>(true);
+  // Sesi presensi (buka/tutup) terpisah dari radar geofence.
+  const [isSessionOpen, setIsSessionOpen] = useState<boolean>(true);
+  const [sessionWindowLabel, setSessionWindowLabel] = useState<string | null>(null);
   const [geofenceRadius, setGeofenceRadius] = useState<number>(100);
   const [geofenceLat, setGeofenceLat] = useState<number>(-7.9683715);
   const [geofenceLon, setGeofenceLon] = useState<number>(112.5925326);
@@ -273,6 +287,12 @@ export function AttendanceDashboard() {
       .then((res) => {
         if (res.data) {
           setIsGeofenceActive(res.data.isActive ?? true);
+          setIsSessionOpen(res.data.sessionOpen ?? true);
+          setSessionWindowLabel(
+            res.data.closedAutomatically && res.data.sessionOpen === false
+              ? `Sesi ditutup otomatis${res.data.closedAt ? ` (${formatClock(res.data.closedAt)})` : ""}.`
+              : null
+          );
           if (res.data.radius) setGeofenceRadius(res.data.radius);
           if (res.data.latitude) {
             setGeofenceLat(res.data.latitude);
@@ -447,6 +467,67 @@ export function AttendanceDashboard() {
     }
   };
 
+  // Buka/tutup sesi presensi. Buka ditolak server bila jadwal hari ini sudah lewat.
+  const handleToggleSession = async () => {
+    if (!activeClass?.id) {
+      triggerToast("Tidak ada sesi perkuliahan terjadwal hari ini.");
+      return;
+    }
+
+    const nextOpen = !isSessionOpen;
+    try {
+      const res = await attendanceApi.updateGeofenceSession({
+        kelasId: activeClass.id,
+        kelasNama: activeClass.nama,
+        sessionOpen: nextOpen,
+      });
+
+      if (res.success) {
+        setIsSessionOpen(nextOpen);
+        setSessionWindowLabel(null);
+        triggerToast(
+          nextOpen
+            ? "Sesi presensi dibuka. Mahasiswa dapat check-in sesuai jam jadwal."
+            : "Sesi presensi ditutup. Mahasiswa tidak dapat check-in lagi."
+        );
+        return;
+      }
+
+      // Server menolak (mis. jadwal sudah berakhir) -> selaraskan state lokal.
+      setIsSessionOpen(false);
+      triggerToast(res.message || "Sesi presensi tidak dapat dibuka.");
+    } catch (err) {
+      console.error("Gagal mengubah status sesi:", err);
+      triggerToast("Gagal mengubah status sesi presensi.");
+    }
+  };
+
+  // Jaga status sesi tetap akurat saat dosen membuka/menutup dari tab lain
+  // dan saat server menutup sesi otomatis setelah jam selesai.
+  const activeClassId = activeClass?.id;
+  const refreshSessionState = useCallback(async () => {
+    if (!activeClassId) return;
+    try {
+      const res = await attendanceApi.getActiveGeofence(activeClassId);
+      if (!res.data) return;
+      setIsSessionOpen(res.data.sessionOpen ?? true);
+      setSessionWindowLabel(
+        res.data.closedAutomatically && res.data.sessionOpen === false
+          ? `Sesi ditutup otomatis${res.data.closedAt ? ` (${formatClock(res.data.closedAt)})` : ""}.`
+          : null
+      );
+    } catch {
+      // Diamkan: polling berikutnya akan mencoba lagi.
+    }
+  }, [activeClassId]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void refreshSessionState();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [refreshSessionState]);
+
   const handleOpenHistoryModal = async () => {
     setShowHistoryModal(true);
     setHistoryLoading(true);
@@ -501,13 +582,52 @@ export function AttendanceDashboard() {
   }, []);
 
   // --- Real-Time Polling Interval State ---
-  const [pollInterval, setPollInterval] = useState<number>(5); // default 5 seconds
+  const [pollInterval, setPollInterval] = useState<number>(10); // default 10 seconds
   const [lastSynced, setLastSynced] = useState<Date>(new Date());
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [feed, setFeed] = useState<AttendanceFeedItem[]>([]);
+  const [feedPhotos, setFeedPhotos] = useState<Record<string, string>>({});
   const prevCountRef = useRef<number>(0);
   const classesRef = useRef<KelasItem[]>([]);
+  const inFlightRef = useRef<boolean>(false);
+
+  // Foto feed diambil sekali per record, bukan di setiap polling.
+  const loadFeedPhotos = useCallback(async (kelasId: string, items: AttendanceFeedItem[]) => {
+    const pending = items.filter((item) => item.hasPhoto && item.id);
+    if (pending.length === 0) return;
+    const results = await Promise.allSettled(
+      pending.map((item) => kelasApi.getAttendancePhoto(kelasId, item.id))
+    );
+    setFeedPhotos((prev) => {
+      const next = { ...prev };
+      results.forEach((res, index) => {
+        const photo = res.status === "fulfilled" ? res.value?.data?.photo : null;
+        if (photo) next[pending[index].id] = photo;
+      });
+      return next;
+    });
+  }, []);
+
+  const fetchAttendanceFeed = useCallback(
+    async (kelasId: string, pertemuanKe?: number) => {
+      try {
+        const feedRes = await kelasApi.getAttendanceFeed(kelasId, { pertemuanKe, limit: 10 });
+        if (feedRes.success && feedRes.data?.feed) {
+          setFeed(feedRes.data.feed);
+          void loadFeedPhotos(kelasId, feedRes.data.feed);
+        }
+      } catch {
+        // Feed bersifat pelengkap: kegagalan tidak boleh mengganggu statistik utama.
+      }
+    },
+    [loadFeedPhotos]
+  );
 
   const fetchAttendanceData = useCallback(async (isSilent = false) => {
+    // Polling tidak boleh menumpuk: request sebelumnya yang masih jalan sudah
+    // cukup, jadi tick berikutnya dilewati agar UI tidak tersendat.
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     if (!isSilent) setLoadingData(true);
     setIsSyncing(true);
     try {
@@ -524,11 +644,28 @@ export function AttendanceDashboard() {
       }
 
       // Deteksi otomatis kelas yang memiliki jadwal aktif hari ini
-      currentClass = findActiveSessionToday(availableClasses)?.kelas ?? null;
+      const activeInfo = findActiveSessionToday(availableClasses);
+      currentClass = activeInfo?.kelas ?? null;
 
       // 2. Fetch presensi kelas terkait atau fallback global presensi
       if (currentClass?.id) {
-        const classAttRes = await kelasApi.getClassAttendance(currentClass.id);
+        // Pertemuan aktif (dibuka dosen) dipakai agar statistik per sesi, bukan gabungan semua sesi hari itu.
+        let activePertemuan: number | undefined;
+        try {
+          const sessionRes = await attendanceApi.getActiveGeofence(currentClass.id);
+          const session = sessionRes?.data;
+          const sessionDay = session?.updatedAt ? String(session.updatedAt).slice(0, 10) : null;
+          const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+          if (session?.pertemuanKe && sessionDay === todayStr) {
+            activePertemuan = Number(session.pertemuanKe);
+          }
+        } catch {
+          // Abaikan: sesi belum pernah dibuka, backend akan memakai sesi terbaru hari ini.
+        }
+
+        const classAttRes = await kelasApi.getClassAttendance(currentClass.id, {
+          pertemuanKe: activePertemuan,
+        });
         if (classAttRes.success && classAttRes.data) {
           const resData = classAttRes.data;
           const students = resData.students || [];
@@ -544,7 +681,8 @@ export function AttendanceDashboard() {
             checkOut: st.checkOut || null,
             status: (st.status === "NOT_RECORDED" ? "ABSENT" : st.status) as AttendanceRecord["status"],
             notes: st.notes || null,
-            photo: st.photo || null,
+            // Foto tidak ikut payload polling; diambil dari feed hanya saat dibutuhkan.
+            photo: null,
             latitude: st.latitude ?? null,
             longitude: st.longitude ?? null,
             distance: st.distance ?? 14,
@@ -572,39 +710,33 @@ export function AttendanceDashboard() {
             });
           }
         }
+
+        void fetchAttendanceFeed(currentClass.id, activePertemuan);
       } else {
+        // Tidak ada sesi hari ini: kartu statistik harus kosong, bukan rekap
+        // seluruh mahasiswa di database (yang bukan bagian dari kelas ini).
         const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
-        const [recordsRes, statsRes] = await Promise.all([
-          attendanceApi.getAll({ date: todayStr }),
-          attendanceApi.getStats(todayStr),
-        ]);
-        if (recordsRes.success && recordsRes.data) {
-          setRecords(recordsRes.data);
-        } else {
-          setRecords([]);
-        }
-        if (statsRes.success && statsRes.data) {
-          setStats(statsRes.data);
-        } else {
-          setStats({
-            date: todayStr,
-            total: 0,
-            present: 0,
-            late: 0,
-            absent: 0,
-            izin: 0,
-            notRecorded: 0,
-          });
-        }
+        setRecords([]);
+        setFeed([]);
+        setStats({
+          date: todayStr,
+          total: 0,
+          present: 0,
+          late: 0,
+          absent: 0,
+          izin: 0,
+          notRecorded: 0,
+        });
       }
       setLastSynced(new Date());
     } catch (err) {
       console.error("Interval polling error:", err);
     } finally {
+      inFlightRef.current = false;
       setLoadingData(false);
       setIsSyncing(false);
     }
-  }, []);
+  }, [fetchAttendanceFeed]);
 
   // Initial load
   useEffect(() => {
@@ -702,7 +834,7 @@ export function AttendanceDashboard() {
       `"No","NIM","Nama Mahasiswa","Jurusan","Status","Waktu Presensi","Akurasi GPS / Lokasi"`
     ];
 
-    filtered.forEach((r, idx) => {
+    filteredRecords.forEach((r, idx) => {
       const time = r.checkIn ? formatTime(r.checkIn) : "--:--";
       const loc = r.distance ? `Radius ${r.distance}m` : "Radius 14m (Valid)";
       csvLines.push(`"${idx + 1}","${r.nim}","${r.name}","${r.jurusan || 'Teknik Informatika'}","${r.status}","${time}","${loc}"`);
@@ -730,30 +862,41 @@ export function AttendanceDashboard() {
 
   const criticalStudent = records.find((r) => r.status === "ABSENT") || null;
 
-  const sorted = [...records].sort((a, b) => {
-    const tA = a.checkIn ? new Date(a.checkIn).getTime() : 0;
-    const tB = b.checkIn ? new Date(b.checkIn).getTime() : 0;
-    return tB - tA;
-  });
-
-  const tabFiltered = sorted.filter((r) => {
-    if (activeTab === "hadir") return r.status === "PRESENT" || r.status === "LATE";
-    if (activeTab === "izin") return r.status === "IZIN";
-    if (activeTab === "belum") return r.status === "ABSENT";
-    return true;
-  });
-
-  const filtered = tabFiltered.filter(
-    (r) =>
-      r.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      r.nim.toLowerCase().includes(searchTerm.toLowerCase())
+  const sorted = useMemo(
+    () =>
+      [...records].sort((a, b) => {
+        const tA = a.checkIn ? new Date(a.checkIn).getTime() : 0;
+        const tB = b.checkIn ? new Date(b.checkIn).getTime() : 0;
+        return tB - tA;
+      }),
+    [records]
   );
+
+  const tabFiltered = useMemo(() => {
+    if (activeTab === "hadir") return sorted.filter((r) => r.status === "PRESENT" || r.status === "LATE");
+    if (activeTab === "izin") return sorted.filter((r) => r.status === "IZIN");
+    if (activeTab === "belum") return sorted.filter((r) => r.status === "ABSENT");
+    return sorted;
+  }, [sorted, activeTab]);
+
+  const filtered = useMemo(() => {
+    const keyword = searchTerm.trim().toLowerCase();
+    return {
+      list: keyword
+        ? tabFiltered.filter(
+            (r) => r.name.toLowerCase().includes(keyword) || r.nim.toLowerCase().includes(keyword)
+          )
+        : tabFiltered,
+    };
+  }, [tabFiltered, searchTerm]);
+  const filteredRecords = filtered.list;
 
   const navItems = [
     { icon: <Radio className="w-4 h-4" />, label: "Live Monitoring", active: true, path: "/" },
     { icon: <Calendar className="w-4 h-4" />, label: "Jadwal Sesi", active: false, path: "/jadwal-sesi" },
     { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", active: false, path: "/manajemen-jadwal" },
     { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", active: false, path: "/statistik-kelas" },
+    { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", active: false, path: "/mahasiswa" },
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
   ];
 
@@ -1466,6 +1609,42 @@ export function AttendanceDashboard() {
                       </div>
                     )}
                   </div>
+
+                  {/* Card 3: STATUS SESI PRESENSI */}
+                  <div className="bg-white/55 backdrop-blur-md rounded-2xl p-3.5 sm:p-4 border border-white/75 shadow-xs flex flex-col justify-between overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                      <div className="flex-1 min-w-[175px]">
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <Clock3 className="w-4 h-4 text-sky-600 shrink-0" />
+                          <span className="text-[11px] font-black uppercase tracking-wider text-slate-800">
+                            STATUS SESI PRESENSI
+                          </span>
+                        </div>
+                        <p className="text-sm sm:text-base font-black text-slate-900 leading-tight">
+                          {isSessionOpen ? "Sesi Dibuka" : "Sesi Ditutup"}
+                        </p>
+                        <p className="text-[11px] text-slate-600 font-medium mt-0.5">
+                          {sessionWindowLabel ||
+                            (isSessionOpen
+                              ? "Mahasiswa dapat check-in selama jam jadwal berlangsung."
+                              : "Mahasiswa tidak dapat check-in sampai sesi dibuka lagi.")}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleToggleSession}
+                        disabled={!activeClass}
+                        className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-bold shadow-xs transition-colors disabled:opacity-50 ${
+                          isSessionOpen
+                            ? "bg-rose-500/15 text-rose-800 border border-rose-300/40 hover:bg-rose-500/25"
+                            : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                        }`}
+                      >
+                        {isSessionOpen ? "Tutup Sesi" : "Buka Sesi"}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1507,43 +1686,49 @@ export function AttendanceDashboard() {
                 </div>
 
                 <div className="overflow-y-auto no-scrollbar max-h-48 pr-1">
-                  {records.filter((r) => r.checkIn).length > 0 ? (
-                    records
-                      .filter((r) => r.checkIn)
-                      .slice(0, 5)
-                      .map((r, i) => (
+                  {feed.length > 0 ? (
+                    feed.slice(0, 5).map((item) => {
+                      const record: AttendanceRecord = {
+                        id: item.id,
+                        mahasiswaId: item.mahasiswaId,
+                        nim: item.nim || "-",
+                        name: item.name,
+                        jurusan: "",
+                        semester: 0,
+                        date: item.checkIn || new Date().toISOString(),
+                        checkIn: item.checkIn,
+                        checkOut: null,
+                        status: item.status as AttendanceRecord["status"],
+                        notes: null,
+                        photo: feedPhotos[item.id] || null,
+                        latitude: null,
+                        longitude: null,
+                        distance: item.distance,
+                        isLocationValid: item.isLocationValid,
+                        aiVerification: null,
+                      };
+                      return (
                         <ActivityItem
-                          key={i}
-                          name={r.name}
-                          nim={r.nim}
-                          time={formatTime(r.checkIn)}
-                          accuracy={`QR GPS · Akurasi ${r.distance ?? 12} meter`}
-                          photo={r.photo}
-                          onPhotoClick={() => setSelectedPhotoRecord(r)}
+                          key={item.id}
+                          name={item.name}
+                          nim={item.nim || "-"}
+                          time={formatTime(item.checkIn)}
+                          accuracy={
+                            item.distance !== null && item.distance !== undefined
+                              ? `${item.isLocationValid ? "GPS valid" : "GPS di luar area"} · ${item.distance} meter`
+                              : item.status === "LATE"
+                                ? "Terlambat"
+                                : "Terverifikasi"
+                          }
+                          photo={record.photo}
+                          onPhotoClick={() => setSelectedPhotoRecord(record)}
                         />
-                      ))
-                  ) : records.length > 0 ? (
-                    records.slice(0, 5).map((r, i) => (
-                      <ActivityItem
-                        key={i}
-                        name={r.name}
-                        nim={r.nim}
-                        time={formatTime(r.checkIn)}
-                        accuracy="QR GPS · Akurasi 12 meter"
-                        photo={r.photo}
-                        onPhotoClick={() => setSelectedPhotoRecord(r)}
-                      />
-                    ))
+                      );
+                    })
                   ) : (
-                    ["Yurii Kharlistov", "Muhammad Farhan", "Siti Aisyah"].map((name, i) => (
-                      <ActivityItem
-                        key={i}
-                        name={name}
-                        nim="253140707111000"
-                        time={`10:52:${String(i * 10).padStart(2, "0")}`}
-                        accuracy="QR GPS · Terverifikasi 14m"
-                      />
-                    ))
+                    <p className="text-[11px] text-slate-700 font-semibold py-6 text-center">
+                      Belum ada mahasiswa yang presensi pada sesi ini.
+                    </p>
                   )}
                 </div>
               </div>
@@ -1629,8 +1814,8 @@ export function AttendanceDashboard() {
                         </td>
                       </tr>
                     ))
-                  ) : filtered.length > 0 ? (
-                    filtered.map((row) => (
+                  ) : filteredRecords.length > 0 ? (
+                    filteredRecords.map((row) => (
                       <tr key={row.id} className="hover:bg-white/25 transition-colors">
                         {/* Mahasiswa */}
                         <td className="py-3 px-4">
