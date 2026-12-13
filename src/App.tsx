@@ -33,6 +33,9 @@ const PengaturanKuota = lazy(() =>
 const DataMahasiswa = lazy(() =>
   import("./pages/DataMahasiswa").then((m) => ({ default: m.DataMahasiswa }))
 );
+const PengajuanIzin = lazy(() =>
+  import("./pages/PengajuanIzin").then((m) => ({ default: m.PengajuanIzin }))
+);
 
 function PageLoading() {
   return (
@@ -154,6 +157,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <DataMahasiswa />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/pengajuan-izin"
+              element={
+                <ProtectedRoute>
+                  <PengajuanIzin />
                 </ProtectedRoute>
               }
             />

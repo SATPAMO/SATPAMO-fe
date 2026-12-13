@@ -27,6 +27,7 @@ import {
   LayoutGrid,
   X,
   FileCheck,
+  Inbox,
   Trash2,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
@@ -458,6 +459,7 @@ export function JadwalSesi() {
     { icon: <CalendarIcon className="w-4 h-4" />, label: "Jadwal Sesi", path: "/jadwal-sesi" },
     { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", path: "/manajemen-jadwal" },
     { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", path: "/statistik-kelas" },
+    { icon: <Inbox className="w-4 h-4" />, label: "Pengajuan Izin", path: "/pengajuan-izin" },
     { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", path: "/mahasiswa" },
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", path: "/pengaturan-kuota" },
   ];

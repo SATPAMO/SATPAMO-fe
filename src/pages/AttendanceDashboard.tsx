@@ -30,6 +30,7 @@ import {
   History,
   Eye,
   ShieldCheck,
+  Inbox,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import {
@@ -106,6 +107,16 @@ function formatClock(isoStr: string | null): string {
   });
 }
 
+/** PIN 5 digit acak untuk akses darurat saat kamera atau QR tidak bisa dipakai. */
+function generateEmergencyPin(): string {
+  const buffer = new Uint32Array(1);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(buffer);
+    return String(10000 + (buffer[0] % 90000));
+  }
+  return String(Math.floor(10000 + Math.random() * 90000));
+}
+
 function ActivityItem({
   name,
   nim,
@@ -159,10 +170,54 @@ function ActivityItem({
 
 type TabFilter = "semua" | "hadir" | "izin" | "belum";
 
+interface QuotaWatchItem {
+  name: string;
+  percent: number;
+}
+
+interface QuotaWatch {
+  kelasId: string;
+  minPercent: number;
+  totalStudents: number;
+  hasSessions: boolean;
+  atRisk: QuotaWatchItem[];
+}
+
+type QuotaTone = "danger" | "safe" | "neutral";
+
+// Rekap kuota kumulatif tidak perlu ikut setiap tick polling 3-10 detik.
+const QUOTA_WATCH_REFRESH_MS = 60_000;
+
+const QUOTA_TONE_STYLES: Record<
+  QuotaTone,
+  { card: string; iconWrap: string; title: string; body: string }
+> = {
+  danger: {
+    card: "glass-warning",
+    iconWrap: "bg-rose-500/20 border-rose-400/40 text-rose-700",
+    title: "text-rose-950",
+    body: "text-rose-900",
+  },
+  safe: {
+    card: "glass-panel border border-emerald-300/40 bg-emerald-500/10",
+    iconWrap: "bg-emerald-500/20 border-emerald-400/40 text-emerald-700",
+    title: "text-emerald-950",
+    body: "text-emerald-900",
+  },
+  neutral: {
+    card: "glass-panel border border-white/70",
+    iconWrap: "bg-slate-500/10 border-slate-300/50 text-slate-600",
+    title: "text-slate-800",
+    body: "text-slate-600",
+  },
+};
+
 export function AttendanceDashboard() {
   const [searchTerm, setSearchTerm] = useState("");
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [stats, setStats] = useState<AttendanceStats | null>(null);
+  const [quotaWatch, setQuotaWatch] = useState<QuotaWatch | null>(null);
+  const [quotaError, setQuotaError] = useState(false);
   const [classes, setClasses] = useState<KelasItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [activeTab, setActiveTab] = useState<TabFilter>("semua");
@@ -199,7 +254,7 @@ export function AttendanceDashboard() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
 
   // --- PIN Generator State ---
-  const [currentPin, setCurrentPin] = useState<string>("15710");
+  const [currentPin, setCurrentPin] = useState<string>(generateEmergencyPin);
   const [qrNonce, setQrNonce] = useState<string>(() => Math.random().toString(36).substring(2, 7).toUpperCase());
   const [qrTimestamp, setQrTimestamp] = useState<number>(() => Date.now());
 
@@ -260,10 +315,11 @@ export function AttendanceDashboard() {
   };
 
   const handleGenerateNewPin = () => {
-    const nextPin = Math.floor(10000 + Math.random() * 90000).toString();
+    const nextPin = generateEmergencyPin();
     const nextNonce = Math.random().toString(36).substring(2, 7).toUpperCase();
     const nextTs = Date.now();
     setCurrentPin(nextPin);
+    pinRef.current = nextPin;
     setQrNonce(nextNonce);
     setQrTimestamp(nextTs);
     syncQrSessionToBackend(nextPin, nextNonce, nextTs);
@@ -280,38 +336,64 @@ export function AttendanceDashboard() {
     triggerToast("Token QR sesi berhasil di-generate ulang!");
   };
 
-  // Ambil data geofence aktif dari backend saat kelas dipilih, lalu sinkronkan PIN & QR aktif
+  // Muat status geofence dan PIN kelas terpilih. PIN sesi yang sedang terbuka
+  // dipakai ulang agar tidak berubah di tengah presensi; selain itu dibuat acak.
   useEffect(() => {
+    let cancelled = false;
+    let resolvedPin = "";
+
     attendanceApi
       .getActiveGeofence(activeClass?.id)
       .then((res) => {
-        if (res.data) {
-          setIsGeofenceActive(res.data.isActive ?? true);
-          setIsSessionOpen(res.data.sessionOpen ?? true);
+        if (cancelled) return;
+        const data = res.data;
+        if (data) {
+          setIsGeofenceActive(data.isActive ?? true);
+          setIsSessionOpen(data.sessionOpen ?? true);
           setSessionWindowLabel(
-            res.data.closedAutomatically && res.data.sessionOpen === false
-              ? `Sesi ditutup otomatis${res.data.closedAt ? ` (${formatClock(res.data.closedAt)})` : ""}.`
+            data.closedAutomatically && data.sessionOpen === false
+              ? `Sesi ditutup otomatis${data.closedAt ? ` (${formatClock(data.closedAt)})` : ""}.`
               : null
           );
-          if (res.data.radius) setGeofenceRadius(res.data.radius);
-          if (res.data.latitude) {
-            setGeofenceLat(res.data.latitude);
-            setCustomLatInput(res.data.latitude.toString());
+          if (data.radius) setGeofenceRadius(data.radius);
+          if (data.latitude) {
+            setGeofenceLat(data.latitude);
+            setCustomLatInput(data.latitude.toString());
           }
-          if (res.data.longitude) {
-            setGeofenceLon(res.data.longitude);
-            setCustomLonInput(res.data.longitude.toString());
+          if (data.longitude) {
+            setGeofenceLon(data.longitude);
+            setCustomLonInput(data.longitude.toString());
           }
-          if (res.data.qrIntervalSeconds && res.data.qrIntervalSeconds > 0) {
-            setQrRefreshSeconds(res.data.qrIntervalSeconds);
-            setQrTimer(res.data.qrIntervalSeconds);
+          if (data.qrIntervalSeconds && data.qrIntervalSeconds > 0) {
+            setQrRefreshSeconds(data.qrIntervalSeconds);
+            setQrTimer(data.qrIntervalSeconds);
           }
         }
+
+        const savedPin = data?.pin?.trim() ?? "";
+        resolvedPin = data?.sessionOpen === true && savedPin ? savedPin : generateEmergencyPin();
+        setCurrentPin(resolvedPin);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (cancelled) return;
+        resolvedPin = generateEmergencyPin();
+        setCurrentPin(resolvedPin);
+      })
       .finally(() => {
-        syncQrSessionToBackend(currentPin, qrNonce, qrTimestamp);
+        if (cancelled || !resolvedPin) return;
+        attendanceApi
+          .updateGeofenceSession({
+            kelasId: activeClass?.id,
+            pin: resolvedPin,
+            qrNonce,
+            qrTimestamp,
+          })
+          .catch(() => {});
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeClass?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSetCurrentLocation = () => {
@@ -475,16 +557,29 @@ export function AttendanceDashboard() {
     }
 
     const nextOpen = !isSessionOpen;
+    const nextPin = nextOpen ? generateEmergencyPin() : null;
+    const nextNonce = nextOpen ? Math.random().toString(36).substring(2, 7).toUpperCase() : null;
+    const nextTs = nextOpen ? Date.now() : null;
     try {
       const res = await attendanceApi.updateGeofenceSession({
         kelasId: activeClass.id,
         kelasNama: activeClass.nama,
         sessionOpen: nextOpen,
+        ...(nextPin && nextNonce && nextTs
+          ? { pin: nextPin, qrNonce: nextNonce, qrTimestamp: nextTs }
+          : {}),
       });
 
       if (res.success) {
         setIsSessionOpen(nextOpen);
         setSessionWindowLabel(null);
+        if (nextPin && nextNonce && nextTs) {
+          setCurrentPin(nextPin);
+          pinRef.current = nextPin;
+          setQrNonce(nextNonce);
+          setQrTimestamp(nextTs);
+          setQrTimer(qrRefreshSeconds);
+        }
         triggerToast(
           nextOpen
             ? "Sesi presensi dibuka. Mahasiswa dapat check-in sesuai jam jadwal."
@@ -590,6 +685,7 @@ export function AttendanceDashboard() {
   const prevCountRef = useRef<number>(0);
   const classesRef = useRef<KelasItem[]>([]);
   const inFlightRef = useRef<boolean>(false);
+  const quotaFetchRef = useRef<{ kelasId: string; at: number } | null>(null);
 
   // Foto feed diambil sekali per record, bukan di setiap polling.
   const loadFeedPhotos = useCallback(async (kelasId: string, items: AttendanceFeedItem[]) => {
@@ -622,6 +718,28 @@ export function AttendanceDashboard() {
     },
     [loadFeedPhotos]
   );
+
+  const fetchQuotaWatch = useCallback(async (kelasId: string) => {
+    try {
+      const res = await kelasApi.getStatistik(kelasId);
+      const data = res.data;
+      if (!data) return;
+      const atRisk = data.students
+        .filter((s) => s.atRisk && s.total > 0)
+        .sort((a, b) => a.percent - b.percent)
+        .map((s) => ({ name: s.name, percent: s.percent }));
+      setQuotaWatch({
+        kelasId,
+        minPercent: data.pengaturan.minAttendancePercent,
+        totalStudents: data.summary.totalStudents,
+        hasSessions: data.summary.totalSessions > 0,
+        atRisk,
+      });
+      setQuotaError(false);
+    } catch {
+      setQuotaError(true);
+    }
+  }, []);
 
   const fetchAttendanceData = useCallback(async (isSilent = false) => {
     // Polling tidak boleh menumpuk: request sebelumnya yang masih jalan sudah
@@ -712,6 +830,16 @@ export function AttendanceDashboard() {
         }
 
         void fetchAttendanceFeed(currentClass.id, activePertemuan);
+
+        const lastQuota = quotaFetchRef.current;
+        const quotaStale =
+          !lastQuota ||
+          lastQuota.kelasId !== currentClass.id ||
+          Date.now() - lastQuota.at >= QUOTA_WATCH_REFRESH_MS;
+        if (!isSilent || quotaStale) {
+          quotaFetchRef.current = { kelasId: currentClass.id, at: Date.now() };
+          void fetchQuotaWatch(currentClass.id);
+        }
       } else {
         // Tidak ada sesi hari ini: kartu statistik harus kosong, bukan rekap
         // seluruh mahasiswa di database (yang bukan bagian dari kelas ini).
@@ -736,7 +864,7 @@ export function AttendanceDashboard() {
       setLoadingData(false);
       setIsSyncing(false);
     }
-  }, [fetchAttendanceFeed]);
+  }, [fetchAttendanceFeed, fetchQuotaWatch]);
 
   // Initial load
   useEffect(() => {
@@ -861,7 +989,50 @@ export function AttendanceDashboard() {
   const hadirPct = totalEnrolled > 0 ? Math.round((hadirCount / totalEnrolled) * 100) : 90.5;
   const kumulatif = 92.5;
 
-  const criticalStudent = records.find((r) => r.status === "ABSENT") || null;
+  const activeQuota = activeClass && quotaWatch?.kelasId === activeClass.id ? quotaWatch : null;
+
+  const quotaCard = useMemo<{ tone: QuotaTone; title: string; body: string }>(() => {
+    if (!activeClass) {
+      return {
+        tone: "neutral",
+        title: "Peringatan Kuota Kehadiran",
+        body: "Tidak ada kelas aktif hari ini. Peringatan kuota muncul saat sesi kelas berjalan.",
+      };
+    }
+    if (!activeQuota) {
+      return {
+        tone: "neutral",
+        title: "Peringatan Kuota Kehadiran",
+        body: quotaError
+          ? "Data kuota kehadiran belum bisa dimuat. Coba segarkan data."
+          : "Memuat data kuota kehadiran...",
+      };
+    }
+    if (!activeQuota.hasSessions) {
+      return {
+        tone: "neutral",
+        title: "Peringatan Kuota Kehadiran",
+        body: "Belum ada sesi presensi yang tercatat, ambang kehadiran belum bisa dihitung.",
+      };
+    }
+    if (activeQuota.atRisk.length === 0) {
+      return {
+        tone: "safe",
+        title: "Kuota Kehadiran Aman",
+        body: `Semua ${activeQuota.totalStudents} mahasiswa memenuhi ambang kehadiran ${activeQuota.minPercent}%.`,
+      };
+    }
+    const preview = activeQuota.atRisk
+      .slice(0, 2)
+      .map((s) => `${s.name} (${s.percent}%)`)
+      .join(", ");
+    const rest = activeQuota.atRisk.length - 2;
+    return {
+      tone: "danger",
+      title: "Peringatan Kuota Kehadiran",
+      body: `${activeQuota.atRisk.length} mahasiswa di bawah ambang kehadiran ${activeQuota.minPercent}%: ${preview}${rest > 0 ? `, +${rest} lainnya` : ""}.`,
+    };
+  }, [activeClass, activeQuota, quotaError]);
 
   const sorted = useMemo(
     () =>
@@ -897,6 +1068,7 @@ export function AttendanceDashboard() {
     { icon: <Calendar className="w-4 h-4" />, label: "Jadwal Sesi", active: false, path: "/jadwal-sesi" },
     { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", active: false, path: "/manajemen-jadwal" },
     { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", active: false, path: "/statistik-kelas" },
+    { icon: <Inbox className="w-4 h-4" />, label: "Pengajuan Izin", active: false, path: "/pengajuan-izin" },
     { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", active: false, path: "/mahasiswa" },
     { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
   ];
@@ -1654,16 +1826,28 @@ export function AttendanceDashboard() {
           {/* Right: Warning Card & Live Activity Feed (5 cols) */}
           <div className="lg:col-span-5 flex flex-col gap-4">
             {/* Warning Card */}
-            <div className="glass-warning rounded-2xl p-4 flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-700 flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
-                <AlertTriangle className="w-4 h-4" />
+            <div
+              className={`rounded-2xl p-4 flex items-start gap-3 ${QUOTA_TONE_STYLES[quotaCard.tone].card}`}
+            >
+              <div
+                className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 mt-0.5 shadow-sm ${QUOTA_TONE_STYLES[quotaCard.tone].iconWrap}`}
+              >
+                {quotaCard.tone === "danger" ? (
+                  <AlertTriangle className="w-4 h-4" />
+                ) : quotaCard.tone === "safe" ? (
+                  <CheckCircle2 className="w-4 h-4" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4" />
+                )}
               </div>
               <div>
-                <p className="text-xs font-black text-rose-950">Peringatan Kuota Kehadiran</p>
-                <p className="text-[11px] text-rose-900 mt-0.5 leading-relaxed font-semibold">
-                  {criticalStudent
-                    ? `1 Mahasiswa (${criticalStudent.name}) dalam pantauan kritis ambang batas absensi (<75%). Terancam tidak dapat mengikuti Ujian Akhir Semester.`
-                    : "1 Mahasiswa (Y. Kharlistov) dalam pantauan kritis ambang batas absensi (<75%). Terancam tidak dapat mengikuti Ujian Akhir Semester."}
+                <p className={`text-xs font-black ${QUOTA_TONE_STYLES[quotaCard.tone].title}`}>
+                  {quotaCard.title}
+                </p>
+                <p
+                  className={`text-[11px] mt-0.5 leading-relaxed font-semibold ${QUOTA_TONE_STYLES[quotaCard.tone].body}`}
+                >
+                  {quotaCard.body}
                 </p>
               </div>
             </div>

@@ -125,6 +125,9 @@ export interface GeofenceSession {
   kelasId: string;
   pertemuanKe?: number;
   updatedAt: string;
+  pin?: string | null;
+  qrNonce?: string | null;
+  qrTimestamp?: number | null;
   qrIntervalSeconds?: number;
   closedAutomatically?: boolean;
   closedAt?: string | null;
@@ -872,3 +875,73 @@ export const pengaturanApi = {
 
 
 
+
+// --- Pengajuan Izin API ------------------------------------------------------
+
+export type JenisPengajuanIzin = "IZIN" | "SAKIT" | "CUTI";
+export type StatusPengajuanIzin = "PENDING" | "APPROVED" | "REJECTED";
+
+export interface PengajuanIzinItem {
+  id: string;
+  mahasiswaId: string;
+  kelasId: string;
+  jenis: JenisPengajuanIzin;
+  status: StatusPengajuanIzin;
+  tanggalMulai: string;
+  tanggalSelesai: string;
+  alasan: string;
+  catatanDosen: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  fileName: string | null;
+  fileMime: string | null;
+  hasFile: boolean;
+  createdAt: string;
+  updatedAt: string;
+  mahasiswa?: {
+    id: string;
+    nim: string;
+    name: string;
+    jurusan: string;
+    semester: number;
+  };
+  kelas?: {
+    id: string;
+    kode: string;
+    nama: string;
+  };
+}
+
+export interface PengajuanIzinCounts {
+  PENDING: number;
+  APPROVED: number;
+  REJECTED: number;
+}
+
+export const pengajuanIzinApi = {
+  list: (params?: { status?: string; search?: string; kelasId?: string }) =>
+    request<PengajuanIzinItem[]>(`/pengajuan-izin${buildQueryString(params)}`) as Promise<
+      ApiResponse<PengajuanIzinItem[]> & { counts?: PengajuanIzinCounts }
+    >,
+
+  review: (
+    id: string,
+    data: { status: "APPROVED" | "REJECTED"; catatanDosen?: string }
+  ) =>
+    request<PengajuanIzinItem>(`/pengajuan-izin/${id}/review`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+
+  /** Ambil lampiran sebagai blob karena endpoint file membutuhkan Bearer token. */
+  getFile: async (id: string): Promise<Blob> => {
+    const token = localStorage.getItem("sama_token");
+    const response = await fetch(`${BASE_URL}/pengajuan-izin/${id}/file`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) {
+      throw new Error("Lampiran tidak dapat dimuat.");
+    }
+    return response.blob();
+  },
+};

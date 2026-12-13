@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { LogOut, BookOpen, BookMarked, ClipboardList, Smartphone } from "lucide-react";
+import { LogOut, BookOpen, BookMarked, ClipboardList, Smartphone, Inbox } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { Button } from "./ui/button";
 import { Badge } from "./ui/badge";
@@ -17,6 +17,7 @@ export function Navbar() {
 
   const navItems = [
     { label: "Riwayat Presensi", path: "/", icon: ClipboardList },
+    { label: "Pengajuan Izin", path: "/pengajuan-izin", icon: Inbox },
     { label: "Manajemen Kelas", path: "/kelas", icon: BookOpen },
     { label: "Mata Kuliah", path: "/mata-kuliah", icon: BookMarked },
   ];
