@@ -565,12 +565,7 @@ export function StatistikKelas() {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 flex flex-col gap-5 relative w-full min-w-0">
-        {/* Ambient light spots for glass refraction */}
-        <div className="absolute -top-24 -left-24 w-96 h-96 bg-cyan-300/35 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute top-1/3 -right-24 w-96 h-96 bg-sky-200/40 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-24 left-1/3 w-96 h-96 bg-blue-300/30 rounded-full blur-3xl pointer-events-none" />
-
+      <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 relative z-10 flex flex-col gap-5 w-full min-w-0">
         <TopHeaderBar
           className="relative z-10"
           locationLabel={locationLabel}

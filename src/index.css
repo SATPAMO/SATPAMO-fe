@@ -87,14 +87,12 @@ body::-webkit-scrollbar,
 
 /* Page background — shared soft sky gradient for all pages */
 .satpamo-page-bg {
-  background: linear-gradient(
-    160deg,
-    #e0f2fe 0%,
-    #dbeafe 25%,
-    #cfe8fc 50%,
-    #dff0fc 75%,
-    #f0f7ff 100%
-  );
+  background: linear-gradient(160deg,
+      #e0f2fe 0%,
+      #dbeafe 25%,
+      #cfe8fc 50%,
+      #dff0fc 75%,
+      #f0f7ff 100%);
   min-height: 100vh;
 }
 
@@ -184,12 +182,10 @@ body::-webkit-scrollbar,
 
 /* Feature Zone Glass (used for QR & Geofence box, highlight panels) */
 .glass-feature-zone {
-  background: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.65) 0%,
-    rgba(224, 242, 254, 0.55) 45%,
-    rgba(240, 249, 255, 0.68) 100%
-  );
+  background: linear-gradient(145deg,
+      rgba(255, 255, 255, 0.65) 0%,
+      rgba(224, 242, 254, 0.55) 45%,
+      rgba(240, 249, 255, 0.68) 100%);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.85);
@@ -200,13 +196,11 @@ body::-webkit-scrollbar,
 
 /* Auth / Modal Glass */
 .auth-page-bg {
-  background: linear-gradient(
-    160deg,
-    #e0f2fe 0%,
-    #dbeafe 30%,
-    #cfe8fc 60%,
-    #f0f7ff 100%
-  );
+  background: linear-gradient(160deg,
+      #e0f2fe 0%,
+      #dbeafe 30%,
+      #cfe8fc 60%,
+      #f0f7ff 100%);
 }
 
 .auth-card-glass {

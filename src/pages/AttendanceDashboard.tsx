@@ -1293,7 +1293,7 @@ export function AttendanceDashboard() {
 
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 flex flex-col gap-5 w-full min-w-0">
+      <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 relative z-10 flex flex-col gap-5 w-full min-w-0">
         {/* Top Header: lokasi + refresh + avatar (sama persis dengan halaman lain) */}
         <TopHeaderBar
           leadingSlot={
