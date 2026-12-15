@@ -14,6 +14,7 @@ import { AccountAvatar } from "../components/AccountAvatar";
 import { getActiveLocationLabel } from "../lib/formatters";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "../components/ui/table";
@@ -71,6 +72,20 @@ interface ImportSummary {
   errors: ImportRowError[];
 }
 
+interface StudentFormState {
+  nim: string;
+  name: string;
+  jurusan: string;
+  semester: string;
+}
+
+const emptyStudentForm: StudentFormState = {
+  nim: "",
+  name: "",
+  jurusan: "",
+  semester: "1",
+};
+
 /**
  * Nomor halaman yang ditampilkan: selalu halaman pertama & terakhir,
  * plus tetangga halaman aktif, dengan elipsis di antara celah.
@@ -105,13 +120,17 @@ export function DataMahasiswa() {
   const [page, setPage] = useState(1);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Modal import
+  // Modal tambah/import mahasiswa
   const [showImportModal, setShowImportModal] = useState(false);
+  const [modalMode, setModalMode] = useState<"manual" | "import">("manual");
   const [importFile, setImportFile] = useState<File | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [csvError, setCsvError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
+  const [studentForm, setStudentForm] = useState<StudentFormState>(emptyStudentForm);
+  const [studentFormError, setStudentFormError] = useState<string | null>(null);
+  const [addingStudent, setAddingStudent] = useState(false);
 
   // Modal bantuan
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -255,17 +274,75 @@ export function DataMahasiswa() {
     setIsDragOver(false);
     setCsvError(null);
     setImportSummary(null);
+    setStudentForm(emptyStudentForm);
+    setStudentFormError(null);
   };
 
   const openImportModal = () => {
     resetImportState();
+    setModalMode("import");
     setShowImportModal(true);
   };
 
+  const openManualModal = () => {
+    resetImportState();
+    setModalMode("manual");
+    setShowImportModal(true);
+  };
+
+  const switchModalMode = (mode: "manual" | "import") => {
+    setModalMode(mode);
+    setCsvError(null);
+    setStudentFormError(null);
+  };
+
   const closeImportModal = () => {
-    if (importing) return;
+    if (importing || addingStudent) return;
     setShowImportModal(false);
     resetImportState();
+  };
+
+  const handleAddStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nim = studentForm.nim.trim();
+    const name = studentForm.name.trim();
+    const jurusan = studentForm.jurusan.trim();
+    const semester = Number(studentForm.semester);
+
+    if (!nim || !name || !jurusan) {
+      setStudentFormError("NIM, nama, dan jurusan wajib diisi.");
+      return;
+    }
+    if (name.length < 2) {
+      setStudentFormError("Nama minimal 2 karakter.");
+      return;
+    }
+    if (!Number.isInteger(semester) || semester < 1 || semester > 14) {
+      setStudentFormError("Semester harus antara 1-14.");
+      return;
+    }
+
+    setAddingStudent(true);
+    setStudentFormError(null);
+    try {
+      const res = await mahasiswaApi.create({ nim, name, jurusan, semester });
+      if (res.success) {
+        triggerToast(`Mahasiswa ${name} berhasil ditambahkan.`);
+        setShowImportModal(false);
+        resetImportState();
+        fetchMahasiswa();
+      } else {
+        setStudentFormError(
+          res.message || res.errors?.[0]?.msg || "Gagal menambahkan mahasiswa."
+        );
+      }
+    } catch (err: unknown) {
+      setStudentFormError(
+        err instanceof Error ? err.message : "Terjadi kesalahan saat menambahkan mahasiswa."
+      );
+    } finally {
+      setAddingStudent(false);
+    }
   };
 
   const handleDownloadTemplate = () => {
@@ -457,7 +534,7 @@ export function DataMahasiswa() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 self-start md:self-auto">
+          <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto">
             <button
               onClick={fetchMahasiswa}
               disabled={loading}
@@ -465,6 +542,13 @@ export function DataMahasiswa() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-sky-600" : ""}`} />
               Refresh
+            </button>
+            <button
+              onClick={openManualModal}
+              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-white/70 hover:bg-white/90 border border-white/80 text-slate-800 text-xs font-bold shadow-sm transition-all"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Tambah Mahasiswa
             </button>
             <button
               onClick={openImportModal}
@@ -566,15 +650,24 @@ export function DataMahasiswa() {
               <p className="text-sm text-slate-600 max-w-sm mx-auto mt-1 mb-6">
                 {search
                   ? `Kata kunci "${search}" tidak menemukan hasil. Coba kata kunci lain.`
-                  : "Import file CSV atau Excel berisi kolom nim, nama, dan jurusan untuk mengisi database master."}
+                  : "Tambahkan mahasiswa satu per satu, atau import file CSV/Excel berisi kolom nim, nama, dan jurusan untuk mengisi database master."}
               </p>
               {!search && (
-                <Button
-                  onClick={openImportModal}
-                  className="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 text-white gap-2 rounded-xl font-bold shadow-md shadow-sky-500/20"
-                >
-                  <Upload className="w-4 h-4" /> Import Mahasiswa
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2.5">
+                  <Button
+                    onClick={openManualModal}
+                    className="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 text-white gap-2 rounded-xl font-bold shadow-md shadow-sky-500/20"
+                  >
+                    <UserPlus className="w-4 h-4" /> Tambah Mahasiswa
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={openImportModal}
+                    className="glass-pill text-slate-700 gap-2 rounded-xl font-bold"
+                  >
+                    <Upload className="w-4 h-4" /> Import Mahasiswa
+                  </Button>
+                </div>
               )}
             </div>
           ) : (
@@ -706,19 +799,35 @@ export function DataMahasiswa() {
               {/* Modal Header */}
               <div className="flex items-center justify-between pb-4 border-b border-white/60">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                    <FileSpreadsheet className="w-5 h-5" />
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      modalMode === "manual"
+                        ? "bg-sky-100 text-sky-700"
+                        : "bg-emerald-100 text-emerald-700"
+                    }`}
+                  >
+                    {modalMode === "manual" ? (
+                      <UserPlus className="w-5 h-5" />
+                    ) : (
+                      <FileSpreadsheet className="w-5 h-5" />
+                    )}
                   </div>
                   <div>
-                    <h3 className="font-bold text-slate-900 text-base">Import Data Mahasiswa</h3>
+                    <h3 className="font-bold text-slate-900 text-base">
+                      {modalMode === "manual" ? "Tambah Mahasiswa" : "Import Data Mahasiswa"}
+                    </h3>
                     <p className="text-slate-500 text-xs mt-0.5">
-                      Mendukung format file Excel (.xlsx, .xls) dan .csv
+                      {modalMode === "manual"
+                        ? "Isi data satu mahasiswa secara manual"
+                        : "Mendukung format file Excel (.xlsx, .xls) dan .csv"}
                     </p>
                   </div>
                 </div>
                 <button
                   onClick={closeImportModal}
-                  className="text-slate-400 hover:text-slate-600 transition-colors"
+                  disabled={importing || addingStudent}
+                  aria-label="Tutup modal"
+                  className="text-slate-400 hover:text-slate-600 transition-colors disabled:opacity-40"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -726,6 +835,121 @@ export function DataMahasiswa() {
 
               {/* Modal Body */}
               <div className="py-4 space-y-4">
+                {/* Mode Switcher */}
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100/80 border border-white/70">
+                  <button
+                    type="button"
+                    onClick={() => switchModalMode("manual")}
+                    aria-pressed={modalMode === "manual"}
+                    className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                      modalMode === "manual"
+                        ? "bg-white text-sky-800 shadow-sm border border-white/90"
+                        : "text-slate-600 hover:bg-white/50"
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    Tambah Manual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchModalMode("import")}
+                    aria-pressed={modalMode === "import"}
+                    className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                      modalMode === "import"
+                        ? "bg-white text-sky-800 shadow-sm border border-white/90"
+                        : "text-slate-600 hover:bg-white/50"
+                    }`}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import File
+                  </button>
+                </div>
+
+                {modalMode === "manual" ? (
+                  <form
+                    id="mhs-add-student-form"
+                    onSubmit={handleAddStudent}
+                    className="space-y-4"
+                  >
+                    {studentFormError && (
+                      <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{studentFormError}</span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="mhs-add-nim" className="text-xs font-bold text-slate-700">
+                          NIM *
+                        </Label>
+                        <Input
+                          id="mhs-add-nim"
+                          value={studentForm.nim}
+                          onChange={(e) =>
+                            setStudentForm((prev) => ({ ...prev, nim: e.target.value }))
+                          }
+                          placeholder="253140701111001"
+                          className="font-mono glass-input rounded-xl"
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="mhs-add-nama" className="text-xs font-bold text-slate-700">
+                          Nama Lengkap *
+                        </Label>
+                        <Input
+                          id="mhs-add-nama"
+                          value={studentForm.name}
+                          onChange={(e) =>
+                            setStudentForm((prev) => ({ ...prev, name: e.target.value }))
+                          }
+                          placeholder="Nama lengkap mahasiswa"
+                          className="glass-input rounded-xl"
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="mhs-add-jurusan" className="text-xs font-bold text-slate-700">
+                          Jurusan *
+                        </Label>
+                        <Input
+                          id="mhs-add-jurusan"
+                          value={studentForm.jurusan}
+                          onChange={(e) =>
+                            setStudentForm((prev) => ({ ...prev, jurusan: e.target.value }))
+                          }
+                          placeholder="Teknologi Informasi"
+                          className="glass-input rounded-xl"
+                          required
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="mhs-add-semester" className="text-xs font-bold text-slate-700">
+                          Semester *
+                        </Label>
+                        <Input
+                          id="mhs-add-semester"
+                          type="number"
+                          min={1}
+                          max={14}
+                          value={studentForm.semester}
+                          onChange={(e) =>
+                            setStudentForm((prev) => ({ ...prev, semester: e.target.value }))
+                          }
+                          className="glass-input rounded-xl"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Email dan password tidak perlu diisi sekarang — mahasiswa mengaktifkan akunnya
+                      sendiri lewat aplikasi mobile.
+                    </p>
+                  </form>
+                ) : (
+                  <>
                 {/* Download Template Banner */}
                 <div className="flex items-center justify-between gap-3 bg-sky-50 border border-sky-200/70 p-3.5 rounded-2xl">
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -878,11 +1102,42 @@ export function DataMahasiswa() {
                     </p>
                   </div>
                 )}
+                  </>
+                )}
               </div>
 
               {/* Modal Footer */}
               <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
-                {importSummary ? (
+                {modalMode === "manual" ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={addingStudent}
+                      onClick={closeImportModal}
+                      className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors disabled:opacity-50"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      form="mhs-add-student-form"
+                      disabled={addingStudent}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs shadow-xs transition-all"
+                    >
+                      {addingStudent ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Menyimpan...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>Tambah Mahasiswa</span>
+                        </>
+                      )}
+                    </button>
+                  </>
+                ) : importSummary ? (
                   <button
                     type="button"
                     onClick={closeImportModal}
@@ -1017,7 +1272,6 @@ export function DataMahasiswa() {
                         <TableHead>Kelas</TableHead>
                         <TableHead className="text-center w-16">Pert.</TableHead>
                         <TableHead className="text-center w-20">Masuk</TableHead>
-                        <TableHead className="text-center w-20">Pulang</TableHead>
                         <TableHead className="text-center w-24">Status</TableHead>
                         <TableHead>Catatan</TableHead>
                       </TableRow>
@@ -1036,9 +1290,6 @@ export function DataMahasiswa() {
                           </TableCell>
                           <TableCell className="text-center font-mono text-slate-700">
                             {formatClock(r.checkIn)}
-                          </TableCell>
-                          <TableCell className="text-center font-mono text-slate-700">
-                            {formatClock(r.checkOut)}
                           </TableCell>
                           <TableCell className="text-center">
                             <span

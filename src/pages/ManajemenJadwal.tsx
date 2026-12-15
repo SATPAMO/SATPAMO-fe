@@ -874,7 +874,7 @@ export const ManajemenJadwal = () => {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-700 hover:bg-sky-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700 text-white font-bold text-xs shadow-xs transition-all active:scale-95"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Tambah Kelas</span>
+                  <span>Manage Kelas</span>
                 </button>
               </div>
             </div>

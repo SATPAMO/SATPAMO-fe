@@ -5,7 +5,8 @@ import {
   ArrowLeft, Calendar, Users, Plus, Trash2,
   UserPlus, Search, AlertCircle, X, CheckCircle,
   RefreshCw, Clock, CheckCircle2, BookMarked,
-  CalendarDays, Image as ImageIcon, Upload, FileSpreadsheet, Download
+  CalendarDays, Image as ImageIcon, Upload, FileSpreadsheet, Download,
+  GraduationCap, Save
 } from "lucide-react";
 import { Navbar } from "../components/Navbar";
 import { Button } from "../components/ui/button";
@@ -22,10 +23,25 @@ import {
   type EnrolledMahasiswa,
   type JadwalItem,
   type LatestAttendanceRecord,
-  type MahasiswaListRow
+  type MahasiswaListRow,
+  type KelasNilaiRow,
+  type NilaiHuruf
 } from "../lib/api";
 
 const hariOptions: HariType[] = ["SENIN", "SELASA", "RABU", "KAMIS", "JUMAT", "SABTU", "MINGGU"];
+
+// Skala nilai huruf + bobot, sama dengan backend (src/lib/nilai.js).
+const nilaiOptions: { huruf: NilaiHuruf; bobot: number }[] = [
+  { huruf: "A", bobot: 4 },
+  { huruf: "A-", bobot: 3.75 },
+  { huruf: "B+", bobot: 3.5 },
+  { huruf: "B", bobot: 3 },
+  { huruf: "B-", bobot: 2.75 },
+  { huruf: "C+", bobot: 2.5 },
+  { huruf: "C", bobot: 2 },
+  { huruf: "D", bobot: 1 },
+  { huruf: "E", bobot: 0 },
+];
 
 export function KelasDetail() {
   const { id } = useParams<{ id: string }>();
@@ -36,8 +52,16 @@ export function KelasDetail() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Active Tab: "mahasiswa" | "absensi" | "jadwal"
-  const [activeTab, setActiveTab] = useState<"mahasiswa" | "absensi" | "jadwal">("mahasiswa");
+  // Active Tab: "mahasiswa" | "absensi" | "jadwal" | "nilai"
+  const [activeTab, setActiveTab] = useState<"mahasiswa" | "absensi" | "jadwal" | "nilai">("mahasiswa");
+
+  // Nilai (input dosen)
+  const [nilaiRows, setNilaiRows] = useState<KelasNilaiRow[]>([]);
+  const [nilaiDraft, setNilaiDraft] = useState<Record<string, NilaiHuruf | "">>({});
+  const [loadingNilai, setLoadingNilai] = useState(false);
+  const [savingNilai, setSavingNilai] = useState(false);
+  const [nilaiError, setNilaiError] = useState<string | null>(null);
+  const [nilaiSuccess, setNilaiSuccess] = useState<string | null>(null);
 
   // Search Mahasiswa
   const [searchMhs, setSearchMhs] = useState("");
@@ -96,6 +120,73 @@ export function KelasDetail() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchDetail();
   }, [fetchDetail]);
+
+  const fetchNilai = useCallback(async () => {
+    if (!id) return;
+    setLoadingNilai(true);
+    setNilaiError(null);
+    try {
+      const res = await kelasApi.getNilai(id);
+      if (res.success && Array.isArray(res.data)) {
+        setNilaiRows(res.data);
+        setNilaiDraft(
+          Object.fromEntries(res.data.map((row) => [row.mahasiswaId, row.nilai ?? ""]))
+        );
+      } else {
+        setNilaiError(res.message || "Gagal memuat nilai mahasiswa.");
+      }
+    } catch (err: unknown) {
+      setNilaiError(err instanceof Error ? err.message : "Terjadi kesalahan jaringan.");
+    } finally {
+      setLoadingNilai(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    if (activeTab !== "nilai" || nilaiRows.length > 0) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    fetchNilai();
+  }, [activeTab, nilaiRows.length, fetchNilai]);
+
+  const handleSaveNilai = async () => {
+    if (!id) return;
+    const records = nilaiRows
+      .map((row) => ({
+        mahasiswaId: row.mahasiswaId,
+        nilai: (nilaiDraft[row.mahasiswaId] ?? "") || null,
+      }))
+      .filter((row) => row.nilai !== (nilaiRows.find((r) => r.mahasiswaId === row.mahasiswaId)?.nilai ?? null));
+
+    if (records.length === 0) {
+      setNilaiSuccess("Tidak ada perubahan nilai untuk disimpan.");
+      setNilaiError(null);
+      return;
+    }
+
+    setSavingNilai(true);
+    setNilaiError(null);
+    setNilaiSuccess(null);
+    try {
+      const res = await kelasApi.saveNilai(id, records);
+      if (res.success) {
+        const skipped = res.data?.skipped?.length ?? 0;
+        setNilaiSuccess(
+          skipped > 0
+            ? `Nilai tersimpan, ${skipped} baris dilewati karena tidak valid.`
+            : "Nilai berhasil disimpan. Mahasiswa akan melihatnya di Hasil Studi."
+        );
+        await fetchNilai();
+      } else {
+        setNilaiError(res.message || "Gagal menyimpan nilai.");
+      }
+    } catch (err: unknown) {
+      setNilaiError(err instanceof Error ? err.message : "Gagal menyimpan nilai.");
+    } finally {
+      setSavingNilai(false);
+    }
+  };
+
+  const nilaiTerisi = nilaiRows.filter((row) => (nilaiDraft[row.mahasiswaId] ?? "") !== "").length;
 
   const handleAddSingleMhs = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -618,6 +709,20 @@ export function KelasDetail() {
                 {jadwals.length}
               </span>
             </button>
+            <button
+              onClick={() => setActiveTab("nilai")}
+              className={`pb-3 text-sm font-bold border-b-2 flex items-center gap-2 transition-all ${
+                activeTab === "nilai"
+                  ? "border-amber-600 text-amber-700"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <GraduationCap className="w-4 h-4 text-amber-600" />
+              Nilai Mahasiswa
+              <span className="ml-1 px-2 py-0.5 text-xs rounded-full bg-white/70 text-slate-700 font-semibold border border-white/80">
+                {nilaiRows.length > 0 ? `${nilaiTerisi}/${nilaiRows.length}` : mahasiswas.length}
+              </span>
+            </button>
           </nav>
         </div>
 
@@ -962,6 +1067,142 @@ export function KelasDetail() {
                 </div>
               )}
             </div>
+          </div>
+        )}
+
+        {/* TAB CONTENT: NILAI MAHASISWA */}
+        {activeTab === "nilai" && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-amber-600" />
+                  Input Nilai Mata Kuliah
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Nilai huruf yang disimpan di sini otomatis dipakai menghitung IPK mahasiswa di halaman Hasil Studi.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={fetchNilai}
+                  disabled={loadingNilai || savingNilai}
+                  className="text-xs h-8 gap-1.5 glass-pill rounded-xl text-slate-700 hover:text-slate-900"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingNilai ? "animate-spin text-sky-600" : ""}`} />
+                  Muat Ulang
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleSaveNilai}
+                  disabled={savingNilai || loadingNilai || nilaiRows.length === 0}
+                  className="bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 text-white text-xs gap-1.5 h-8 px-3 font-bold rounded-xl shadow-xs"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingNilai ? "Menyimpan..." : "Simpan Nilai"}
+                </Button>
+              </div>
+            </div>
+
+            {nilaiError && (
+              <div className="p-3 bg-red-500/10 border border-red-400/30 text-red-700 text-xs rounded-xl flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                {nilaiError}
+              </div>
+            )}
+
+            {nilaiSuccess && (
+              <div className="p-3 bg-emerald-500/10 border border-emerald-400/30 text-emerald-800 text-xs rounded-xl flex items-center gap-2">
+                <CheckCircle className="w-4 h-4 shrink-0 text-emerald-600" />
+                {nilaiSuccess}
+              </div>
+            )}
+
+            <div className="glass-panel rounded-3xl shadow-xs overflow-hidden">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-slate-50/70 text-xs">
+                    <TableHead className="w-12 text-center">No</TableHead>
+                    <TableHead className="w-32">NIM</TableHead>
+                    <TableHead>Nama Mahasiswa</TableHead>
+                    <TableHead className="hidden sm:table-cell">Program Studi / Smtr</TableHead>
+                    <TableHead className="w-36 text-center">Nilai Huruf</TableHead>
+                    <TableHead className="w-24 text-center hidden md:table-cell">Bobot</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loadingNilai && nilaiRows.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-12 text-xs text-slate-400">
+                        <div className="w-8 h-8 border-3 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+                        Memuat daftar nilai...
+                      </TableCell>
+                    </TableRow>
+                  ) : nilaiRows.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-12 text-xs text-slate-400">
+                        <GraduationCap className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                        <p className="font-semibold text-slate-700">Belum ada mahasiswa terdaftar</p>
+                        <p className="text-[11px] text-slate-400">
+                          Tambahkan mahasiswa ke kelas ini terlebih dahulu lewat tab Mahasiswa.
+                        </p>
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    nilaiRows.map((row, idx) => {
+                      const draft = nilaiDraft[row.mahasiswaId] ?? "";
+                      const bobot = nilaiOptions.find((o) => o.huruf === draft)?.bobot;
+                      const mhsMeta = mahasiswas.find((m) => m.id === row.mahasiswaId);
+                      return (
+                        <TableRow key={row.mahasiswaId} className="text-xs hover:bg-slate-50/60 transition-colors">
+                          <TableCell className="text-center font-medium text-slate-400">
+                            {idx + 1}
+                          </TableCell>
+                          <TableCell className="font-mono font-bold text-slate-900">{row.nim}</TableCell>
+                          <TableCell className="font-semibold text-slate-900">{row.name}</TableCell>
+                          <TableCell className="hidden sm:table-cell text-slate-600">
+                            {mhsMeta?.jurusan ?? "-"}{" "}
+                            <span className="text-slate-400 text-[11px]">
+                              (Smtr {mhsMeta?.semester ?? "-"})
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-center">
+                            <select
+                              value={draft}
+                              onChange={(e) =>
+                                setNilaiDraft((prev) => ({
+                                  ...prev,
+                                  [row.mahasiswaId]: e.target.value as NilaiHuruf | "",
+                                }))
+                              }
+                              className="h-8 w-24 rounded-lg border border-white/80 bg-white/80 px-2 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400 shadow-xs"
+                            >
+                              <option value="">Belum dinilai</option>
+                              {nilaiOptions.map((opt) => (
+                                <option key={opt.huruf} value={opt.huruf}>
+                                  {opt.huruf}
+                                </option>
+                              ))}
+                            </select>
+                          </TableCell>
+                          <TableCell className="text-center hidden md:table-cell font-semibold text-slate-700">
+                            {typeof bobot === "number" ? bobot.toFixed(2) : "-"}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              Skala: A 4.00 · A- 3.75 · B+ 3.5 · B 3.00 · B- 2.75 · C+ 2.5 · C 2.00 · D 1.00 · E 0.00.
+              Pilih "Belum dinilai" lalu simpan untuk menghapus nilai.
+            </p>
           </div>
         )}
 

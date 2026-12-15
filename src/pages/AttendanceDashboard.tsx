@@ -36,6 +36,7 @@ import { useAuth } from "../context/AuthContext";
 import {
   attendanceApi,
   kelasApi,
+  pengajuanIzinApi,
   type AttendanceRecord,
   type AttendanceStats,
   type AttendanceFeedItem,
@@ -105,6 +106,29 @@ function formatClock(isoStr: string | null): string {
     minute: "2-digit",
     hour12: false,
   });
+}
+
+/** Jarak waktu relatif untuk deskripsi kartu, mis. "2 menit yang lalu". */
+function formatRelativeTime(isoStr: string | null): string | null {
+  if (!isoStr) return null;
+  const timestamp = new Date(isoStr).getTime();
+  if (!Number.isFinite(timestamp)) return null;
+  const diffMinutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (diffMinutes < 1) return "baru saja";
+  if (diffMinutes < 60) return `${diffMinutes} menit yang lalu`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours} jam yang lalu`;
+  return `${Math.floor(diffHours / 24)} hari yang lalu`;
+}
+
+/** Sisa menit menuju jam selesai jadwal hari ini (null bila jam tidak valid). */
+function minutesUntil(timeStr?: string | null, referenceDate: Date = new Date()): number | null {
+  if (!timeStr) return null;
+  const [hours, minutes] = timeStr.trim().replace(".", ":").split(":").map(Number);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return null;
+  const end = new Date(referenceDate);
+  end.setHours(hours, minutes, 0, 0);
+  return Math.round((end.getTime() - referenceDate.getTime()) / 60000);
 }
 
 /** PIN 5 digit acak untuk akses darurat saat kamera atau QR tidak bisa dipakai. */
@@ -180,6 +204,7 @@ interface QuotaWatch {
   minPercent: number;
   totalStudents: number;
   hasSessions: boolean;
+  avgAttendancePercent: number;
   atRisk: QuotaWatchItem[];
 }
 
@@ -218,6 +243,8 @@ export function AttendanceDashboard() {
   const [stats, setStats] = useState<AttendanceStats | null>(null);
   const [quotaWatch, setQuotaWatch] = useState<QuotaWatch | null>(null);
   const [quotaError, setQuotaError] = useState(false);
+  const [pendingIzinCount, setPendingIzinCount] = useState<number | null>(null);
+  const [pendingIzinError, setPendingIzinError] = useState(false);
   const [classes, setClasses] = useState<KelasItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [activeTab, setActiveTab] = useState<TabFilter>("semua");
@@ -733,11 +760,23 @@ export function AttendanceDashboard() {
         minPercent: data.pengaturan.minAttendancePercent,
         totalStudents: data.summary.totalStudents,
         hasSessions: data.summary.totalSessions > 0,
+        avgAttendancePercent: data.summary.avgAttendancePercent,
         atRisk,
       });
       setQuotaError(false);
     } catch {
       setQuotaError(true);
+    }
+  }, []);
+
+  const fetchPendingIzinCount = useCallback(async (kelasId: string) => {
+    try {
+      const res = await pengajuanIzinApi.list({ status: "PENDING", kelasId });
+      setPendingIzinCount(res.counts?.PENDING ?? 0);
+      setPendingIzinError(false);
+    } catch {
+      setPendingIzinCount(null);
+      setPendingIzinError(true);
     }
   }, []);
 
@@ -839,6 +878,7 @@ export function AttendanceDashboard() {
         if (!isSilent || quotaStale) {
           quotaFetchRef.current = { kelasId: currentClass.id, at: Date.now() };
           void fetchQuotaWatch(currentClass.id);
+          void fetchPendingIzinCount(currentClass.id);
         }
       } else {
         // Tidak ada sesi hari ini: kartu statistik harus kosong, bukan rekap
@@ -846,6 +886,9 @@ export function AttendanceDashboard() {
         const todayStr = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
         setRecords([]);
         setFeed([]);
+        setQuotaWatch(null);
+        setPendingIzinCount(null);
+        setPendingIzinError(false);
         setStats({
           date: todayStr,
           total: 0,
@@ -864,7 +907,7 @@ export function AttendanceDashboard() {
       setLoadingData(false);
       setIsSyncing(false);
     }
-  }, [fetchAttendanceFeed, fetchQuotaWatch]);
+  }, [fetchAttendanceFeed, fetchQuotaWatch, fetchPendingIzinCount]);
 
   // Initial load
   useEffect(() => {
@@ -980,16 +1023,74 @@ export function AttendanceDashboard() {
     triggerToast(`Berita Acara Presensi (${className}) berhasil diunduh!`);
   };
 
-  const totalEnrolled = stats?.total ?? 42;
+  const totalEnrolled = stats?.total ?? 0;
   // Mahasiswa LATE tetap sudah hadir, hanya tercatat terlambat.
-  const hadirCount = stats ? stats.present + stats.late : 38;
-  const izinCount = stats?.izin ?? 2;
+  const hadirCount = stats ? stats.present + stats.late : 0;
+  const izinCount = stats?.izin ?? 0;
   // Belum presensi = belum punya record sama sekali atau sudah ditandai ABSENT.
-  const belumCount = stats ? stats.notRecorded + stats.absent : 2;
-  const hadirPct = totalEnrolled > 0 ? Math.round((hadirCount / totalEnrolled) * 100) : 90.5;
-  const kumulatif = 92.5;
+  const belumCount = stats ? stats.notRecorded + stats.absent : 0;
+  const hadirPct = totalEnrolled > 0 ? Math.round((hadirCount / totalEnrolled) * 100) : 0;
 
   const activeQuota = activeClass && quotaWatch?.kelasId === activeClass.id ? quotaWatch : null;
+
+  // Kumulatif semester mengikuti rekap statistik kelas; tanpa sesi aktif nilainya 0%.
+  const kumulatifSmt = activeQuota?.avgAttendancePercent ?? 0;
+  const kumulatifHasSessions = Boolean(activeQuota?.hasSessions);
+  const kumulatifMinPercent = activeQuota?.minPercent ?? 0;
+  const kumulatifAman = kumulatifHasSessions && kumulatifSmt >= kumulatifMinPercent;
+  const kumulatifLabel = !activeClass
+    ? "Tidak ada sesi"
+    : !activeQuota
+      ? "Memuat..."
+      : !kumulatifHasSessions
+        ? "Belum ada data"
+        : kumulatifAman
+          ? "Aman"
+          : "Berisiko";
+  const kumulatifDescription = !activeClass
+    ? "Tidak ada sesi aktif hari ini"
+    : !activeQuota
+      ? "Memuat rekap kumulatif semester..."
+      : !kumulatifHasSessions
+        ? `Belum ada sesi tercatat · target min. ${kumulatifMinPercent}%`
+        : `Target min. ${kumulatifMinPercent}% BAAK ${kumulatifAman ? "terpenuhi" : "belum terpenuhi"}`;
+
+  const totalDescription = activeClass
+    ? activeClass.semester
+      ? `Kelas ${activeClassCode || activeClass.kode} · Semester ${activeClass.semester}`
+      : `Kelas ${activeClassCode || activeClass.kode}`
+    : "Tidak ada sesi aktif hari ini";
+
+  const lastCheckIn = records.reduce<string | null>((latest, record) => {
+    if (!record.checkIn) return latest;
+    if (!latest) return record.checkIn;
+    return new Date(record.checkIn).getTime() > new Date(latest).getTime() ? record.checkIn : latest;
+  }, null);
+  const lastCheckInLabel = formatRelativeTime(lastCheckIn);
+  const hadirDescription = !activeClass
+    ? "Tidak ada sesi aktif hari ini"
+    : lastCheckInLabel
+      ? `Terakhir masuk: ${lastCheckInLabel}`
+      : "Belum ada presensi masuk";
+
+  const izinDescription = !activeClass
+    ? "Tidak ada sesi aktif hari ini"
+    : pendingIzinError
+      ? "Pengajuan izin gagal dimuat"
+      : pendingIzinCount === null
+        ? "Memuat pengajuan izin..."
+        : pendingIzinCount > 0
+          ? `${pendingIzinCount} pengajuan menunggu verifikasi`
+          : "Tidak ada pengajuan menunggu verifikasi";
+
+  const sessionMinutesLeft = activeJadwal ? minutesUntil(activeJadwal.jamSelesai) : null;
+  const belumDescription = !activeClass
+    ? "Tidak ada sesi aktif hari ini"
+    : !isSessionOpen
+      ? sessionWindowLabel ?? "Sesi presensi belum dibuka"
+      : sessionMinutesLeft !== null && sessionMinutesLeft > 0
+        ? `Batas sesi tersisa ${sessionMinutesLeft} menit`
+        : "Waktu sesi presensi sudah berakhir";
 
   const quotaCard = useMemo<{ tone: QuotaTone; title: string; body: string }>(() => {
     if (!activeClass) {
@@ -1121,7 +1222,6 @@ export function AttendanceDashboard() {
             <p className="text-slate-900 text-xs font-black leading-tight truncate">
               {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
             </p>
-            <p className="text-slate-500 text-[10px] font-bold truncate">NIP: 123456789098761</p>
           </div>
         </div>
 
@@ -1241,7 +1341,6 @@ export function AttendanceDashboard() {
                   <p className="text-slate-900 text-xs font-black leading-tight truncate">
                     {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
                   </p>
-                  <p className="text-slate-500 text-[10px] font-bold truncate">NIP: 123456789098761</p>
                 </div>
               </div>
 
@@ -1439,7 +1538,7 @@ export function AttendanceDashboard() {
                 <span className="text-xs font-bold text-slate-700">Mahasiswa</span>
               </div>
             </div>
-            <p className="text-[10px] text-slate-600 mt-3 font-semibold">100% Terverifikasi KRS</p>
+            <p className="text-[10px] text-slate-600 mt-3 font-semibold">{totalDescription}</p>
           </div>
 
           {/* Card 2: Sudah Hadir */}
@@ -1460,7 +1559,7 @@ export function AttendanceDashboard() {
                 </span>
               </div>
             </div>
-            <p className="text-[10px] text-slate-600 mt-3 font-semibold">Terakhir masuk: 2 menit yang lalu</p>
+            <p className="text-[10px] text-slate-600 mt-3 font-semibold">{hadirDescription}</p>
           </div>
 
           {/* Card 3: Izin / Sakit */}
@@ -1479,7 +1578,7 @@ export function AttendanceDashboard() {
                 <span className="text-xs font-bold text-slate-700">Berkas</span>
               </div>
             </div>
-            <p className="text-[10px] text-slate-600 mt-3 font-semibold">Memerlukan verifikasi dosen</p>
+            <p className="text-[10px] text-slate-600 mt-3 font-semibold">{izinDescription}</p>
           </div>
 
           {/* Card 4: Belum Presensi */}
@@ -1499,7 +1598,7 @@ export function AttendanceDashboard() {
               </div>
             </div>
             <p className="text-[10px] text-rose-800 font-semibold mt-3 leading-snug">
-              Batas sesi tersisa 43 menit
+              {belumDescription}
             </p>
           </div>
 
@@ -1513,11 +1612,21 @@ export function AttendanceDashboard() {
                 </div>
               </div>
               <div className="flex items-baseline gap-1.5">
-                <span className="text-3xl font-black text-slate-900 leading-none">{kumulatif}%</span>
-                <span className="text-[11px] font-extrabold text-emerald-800">Aman</span>
+                <span className="text-3xl font-black text-slate-900 leading-none">{kumulatifSmt}%</span>
+                <span
+                  className={`text-[11px] font-extrabold ${
+                    !kumulatifHasSessions
+                      ? "text-slate-600"
+                      : kumulatifAman
+                        ? "text-emerald-800"
+                        : "text-rose-700"
+                  }`}
+                >
+                  {kumulatifLabel}
+                </span>
               </div>
             </div>
-            <p className="text-[10px] text-slate-600 mt-3 font-semibold">Target min. 75% BAAK Terpenuhi</p>
+            <p className="text-[10px] text-slate-600 mt-3 font-semibold">{kumulatifDescription}</p>
           </div>
         </div>
 

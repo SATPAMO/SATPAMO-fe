@@ -980,26 +980,7 @@ export function PengaturanKuota() {
                 </div>
 
                 {/* Device Fingerprinting */}
-                <div className="p-3.5 rounded-2xl glass-inner flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-900">
-                      Device Fingerprinting
-                    </p>
-                    <p className="text-[10px] text-slate-600 mt-0.5 leading-snug">
-                      Catat perangkat pemindai. Klien mobile belum mengirim deviceId, jadi belum memblokir otomatis.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setDeviceFingerprinting(!deviceFingerprinting)}
-                    className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${deviceFingerprinting ? "bg-sky-600" : "bg-slate-300"
-                      }`}
-                  >
-                    <span
-                      className={`block w-4 h-4 rounded-full bg-white transition-transform absolute top-1 ${deviceFingerprinting ? "right-1" : "left-1"
-                        }`}
-                    />
-                  </button>
-                </div>
+                
               </div>
             </div>
           </div>

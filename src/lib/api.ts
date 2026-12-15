@@ -318,6 +318,13 @@ export const attendanceApi = {
 export const mahasiswaApi = {  getPublicList: () =>
     request<MahasiswaSimple[]>("/mahasiswa/public"),
 
+  /** Tambah satu mahasiswa ke database master tanpa import file. */
+  create: (data: { nim: string; name: string; jurusan: string; semester: number }) =>
+    request<MahasiswaSimple>("/mahasiswa", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
   /**
    * Import mahasiswa ke database master tanpa mendaftarkan ke kelas.
    * Kolom `email` sengaja tidak dikirim: email pribadi hanya diisi
@@ -561,6 +568,17 @@ export interface KelasDetail extends KelasItem {
   latestAttendance?: LatestAttendanceData | null;
 }
 
+export type NilaiHuruf = "A" | "A-" | "B+" | "B" | "B-" | "C+" | "C" | "D" | "E";
+
+export interface KelasNilaiRow {
+  mahasiswaId: string;
+  nim: string;
+  name: string;
+  nilai: NilaiHuruf | null;
+  catatan: string | null;
+  updatedAt: string | null;
+}
+
 export interface ClassAttendanceStudent {
   id?: string | number;
   mahasiswaId?: string;
@@ -735,6 +753,20 @@ export const kelasApi = {
 
   getStatistik: async (kelasId: number | string) =>
     request<KelasStatistik>(`/kelas/${kelasId}/statistik`),
+
+  /** Daftar nilai huruf seluruh mahasiswa di kelas (khusus dosen pengampu). */
+  getNilai: async (kelasId: number | string) =>
+    request<KelasNilaiRow[]>(`/kelas/${kelasId}/nilai`),
+
+  /** Simpan/perbarui nilai huruf. `nilai: null` menghapus nilai mahasiswa tersebut. */
+  saveNilai: async (
+    kelasId: number | string,
+    records: { mahasiswaId?: string; nim?: string; nilai: string | null; catatan?: string }[]
+  ) =>
+    request<{ saved: unknown[]; skipped: unknown[] }>(`/kelas/${kelasId}/nilai`, {
+      method: "POST",
+      body: JSON.stringify({ records }),
+    }),
 };
 
 // --- Statistik Kelas ---------------------------------------------------------
