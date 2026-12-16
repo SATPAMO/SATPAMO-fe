@@ -1,14 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Radio,
-  Calendar,
-  CalendarDays,
-  BarChart2,
-  Settings,
-  HelpCircle,
-  LogOut,
   ChevronDown,
   Download,
   AlertTriangle,
@@ -23,10 +15,8 @@ import {
   X,
   FileSpreadsheet,
   Loader2,
-  Users,
-  Inbox
 } from "lucide-react";
-import { useAuth } from "../context/AuthContext";
+import { AdminSidebar } from "../components/AdminSidebar";
 import {
   kelasApi,
   attendanceApi,
@@ -36,7 +26,6 @@ import {
   type StatistikSession,
 } from "../lib/api";
 import { TopHeaderBar } from "../components/TopHeaderBar";
-import { AccountAvatar } from "../components/AccountAvatar";
 import { findActiveSessionToday, getActiveLocationLabel, getInitials } from "../lib/formatters";
 
 type SessionRange = "all" | "first" | "second" | "atRisk";
@@ -92,9 +81,6 @@ function downloadCsv(filename: string, rows: (string | number)[][]) {
 }
 
 export function StatistikKelas() {
-  const navigate = useNavigate();
-  const { dosen, logout } = useAuth();
-
   // Backend data
   const [classes, setClasses] = useState<KelasItem[]>([]);
   const [selectedKelasId, setSelectedKelasId] = useState<string>("");
@@ -308,16 +294,6 @@ export function StatistikKelas() {
     ? lastSyncedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
     : "--:--";
 
-  const navItems = [
-    { icon: <Radio className="w-4 h-4" />, label: "Live Monitoring", active: false, path: "/" },
-    { icon: <Calendar className="w-4 h-4" />, label: "Jadwal Sesi", active: false, path: "/jadwal-sesi" },
-    { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", active: false, path: "/manajemen-jadwal" },
-    { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", active: true, path: "/statistik-kelas" },
-    { icon: <Inbox className="w-4 h-4" />, label: "Pengajuan Izin", active: false, path: "/pengajuan-izin" },
-    { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", active: false, path: "/mahasiswa" },
-    { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
-  ];
-
   const triggerToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
@@ -495,74 +471,9 @@ export function StatistikKelas() {
       </AnimatePresence>
 
       {/* Sidebar */}
-      <aside
-        className="w-60 shrink-0 flex flex-col py-6 px-4 gap-4 sidebar-glass z-10"
-      >
-        <div className="flex items-center gap-3 mb-2">
-          <div className="w-11 h-11 rounded-2xl glass-panel p-1 border border-white/80 shadow-sm flex items-center justify-center shrink-0">
-            <img src="/logo-transparent.png" alt="SATPAMO Logo" className="w-full h-full object-contain drop-shadow-sm" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-black text-sky-600 tracking-tight leading-none drop-shadow-xs">SATPAMO</h1>
-            <p className="text-slate-500 font-black text-[10px] tracking-widest mt-1 uppercase">ADMIN PANEL</p>
-          </div>
-        </div>
-
-        {/* Profile Card */}
-        <div className="flex items-center gap-3 bg-white/50 border border-white/60 rounded-2xl px-3 py-2.5">
-          <AccountAvatar />
-          <div className="min-w-0">
-            <p className="text-slate-900 text-xs font-black leading-tight truncate">
-              {dosen?.username ?? "Dosen"}
-            </p>
-            <p className="text-slate-500 text-[10px] font-bold truncate">
-              {dosen?.email ?? "-"}
-            </p>
-          </div>
-        </div>
-
-        {/* Navigation */}
-        <nav className="flex flex-col gap-1.5 flex-1 mt-2">
-          {navItems.map((item) => (
-            <button
-              key={item.label}
-              onClick={() => navigate(item.path)}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all text-left ${
-                item.active
-                  ? "bg-white/85 text-sky-800 font-extrabold shadow-sm border border-white/90"
-                  : "text-slate-700 hover:bg-white/40 hover:text-slate-950 font-semibold"
-              }`}
-            >
-              {item.icon}
-              <span className="flex-1">{item.label}</span>
-              {item.active && (
-                <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-sky-200 shrink-0" />
-              )}
-            </button>
-          ))}
-        </nav>
-
-        {/* Sidebar Footer */}
-        <div className="flex flex-col gap-1 border-t border-slate-200/50 pt-3">
-          <button
-            onClick={() => triggerToast("Pusat Bantuan SATPAMO: satpamo-support@ac.id")}
-            className="flex items-center gap-2 text-slate-800 hover:text-black text-xs px-2 py-2 rounded-lg hover:bg-white/20 transition-all font-semibold"
-          >
-            <HelpCircle className="w-4 h-4" />
-            Bantuan SATPAMO
-          </button>
-          <button
-            onClick={() => {
-              logout();
-              navigate("/login");
-            }}
-            className="flex items-center gap-2 text-red-500 hover:text-red-700 text-xs px-2 py-2 rounded-lg hover:bg-red-50/50 transition-all font-bold"
-          >
-            <LogOut className="w-4 h-4" />
-            Keluar
-          </button>
-        </div>
-      </aside>
+      <AdminSidebar
+        onHelpClick={() => triggerToast("Pusat Bantuan SATPAMO: satpamo-support@ac.id")}
+      />
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 relative z-10 flex flex-col gap-5 w-full min-w-0">

@@ -3,18 +3,12 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import {
   Search,
-  LogOut,
   RefreshCw,
   AlertTriangle,
   MapPin,
   X,
   Menu,
-  Radio,
-  Calendar,
-  CalendarDays,
-  BarChart2,
   Settings,
-  HelpCircle,
   Download,
   FileText,
   CheckCircle2,
@@ -30,9 +24,9 @@ import {
   History,
   Eye,
   ShieldCheck,
-  Inbox,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { AdminSidebar } from "../components/AdminSidebar";
 import {
   attendanceApi,
   kelasApi,
@@ -45,7 +39,6 @@ import {
 } from "../lib/api";
 import { DynamicQrDisplay } from "../components/DynamicQrDisplay";
 import { TopHeaderBar } from "../components/TopHeaderBar";
-import { AccountAvatar } from "../components/AccountAvatar";
 import { findActiveSessionToday, getActiveLocationLabel, getInitials } from "../lib/formatters";
 
 function safeClipboardCopy(text: string): boolean {
@@ -942,13 +935,8 @@ export function AttendanceDashboard() {
     };
   }, [pollInterval, fetchAttendanceData]);
 
-  const { logout, dosen } = useAuth();
+  const { dosen } = useAuth();
   const navigate = useNavigate();
-
-  const handleLogout = () => {
-    logout();
-    navigate("/login", { replace: true });
-  };
 
   const handleOpenStatusModal = (row: AttendanceRecord) => {
     setSelectedRecord(row);
@@ -1164,16 +1152,6 @@ export function AttendanceDashboard() {
   }, [tabFiltered, searchTerm]);
   const filteredRecords = filtered.list;
 
-  const navItems = [
-    { icon: <Radio className="w-4 h-4" />, label: "Live Monitoring", active: true, path: "/" },
-    { icon: <Calendar className="w-4 h-4" />, label: "Jadwal Sesi", active: false, path: "/jadwal-sesi" },
-    { icon: <CalendarDays className="w-4 h-4" />, label: "Manajemen Jadwal", active: false, path: "/manajemen-jadwal" },
-    { icon: <BarChart2 className="w-4 h-4" />, label: "Statistik Kelas", active: false, path: "/statistik-kelas" },
-    { icon: <Inbox className="w-4 h-4" />, label: "Pengajuan Izin", active: false, path: "/pengajuan-izin" },
-    { icon: <Users className="w-4 h-4" />, label: "Data Mahasiswa", active: false, path: "/mahasiswa" },
-    { icon: <Settings className="w-4 h-4" />, label: "Pengaturan Kuota", active: false, path: "/pengaturan-kuota" },
-  ];
-
   return (
     <div
       className="min-h-screen flex text-slate-800 relative overflow-hidden"
@@ -1201,194 +1179,36 @@ export function AttendanceDashboard() {
         )}
       </AnimatePresence>
 
-      {/* Desktop Sidebar (lg screens and up) - ORIGINAL TRANSLUCENT CYAN */}
-      <aside
-        className="hidden lg:flex w-60 shrink-0 flex-col py-6 px-4 gap-4 sidebar-glass z-10"
-      >
-        <div className="flex items-center gap-3 mb-2">
-          <div className="w-11 h-11 rounded-2xl glass-panel p-1 border border-white/80 shadow-sm flex items-center justify-center shrink-0">
-            <img src="/logo-transparent.png" alt="SATPAMO Logo" className="w-full h-full object-contain drop-shadow-sm" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-black text-sky-600 tracking-tight leading-none drop-shadow-xs">SATPAMO</h1>
-            <p className="text-slate-500 font-black text-[10px] tracking-widest mt-1 uppercase">ADMIN PANEL</p>
-          </div>
-        </div>
-
-        {/* Profile Card */}
-        <div className="flex items-center gap-3 bg-white/50 border border-white/60 rounded-2xl px-3 py-2.5">
-          <AccountAvatar />
-          <div className="min-w-0">
-            <p className="text-slate-900 text-xs font-black leading-tight truncate">
-              {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
+      <AdminSidebar
+        profileSubtitle="NIP: 123456789098761"
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+        onHelpClick={() => triggerToast("Pusat Bantuan SATPAMO: satpamo-support@ac.id")}
+        extraSection={
+          <div className="bg-white/45 backdrop-blur-md border border-white/65 rounded-2xl p-3 flex flex-col gap-2 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-800">
+                MODE RADAR GPS
+              </span>
+              <span className="bg-sky-500/20 border border-sky-400/35 text-sky-900 text-[9px] font-black px-1.5 py-0.5 rounded-full">
+                {activeClass && isGeofenceActive ? `AKTIF ${geofenceRadius} METER` : "NONAKTIF"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-700 font-medium leading-snug">
+              {activeClass
+                ? `Presensi hanya sah dalam perimeter ${activeRoom} Kampus Pusat.`
+                : `Tidak ada sesi perkuliahan terjadwal hari ini (${todayDayName}).`}
             </p>
-          </div>
-        </div>
-
-        {/* Navigation */}
-        <nav className="flex flex-col gap-1.5 flex-1 mt-2">
-          {navItems.map((item) => (
             <button
-              key={item.label}
-              onClick={() => navigate(item.path)}
-              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-all text-left ${
-                item.active
-                  ? "bg-white/85 text-sky-800 font-extrabold shadow-sm border border-white/90"
-                  : "text-slate-700 hover:bg-white/40 hover:text-slate-950 font-semibold"
-              }`}
+              onClick={handleRegenerateQr}
+              className="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 text-white font-bold text-xs py-2 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-1.5"
             >
-              {item.icon}
-              <span className="flex-1">{item.label}</span>
-              {item.active && (
-                <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-sky-200 shrink-0" />
-              )}
+              <RotateCcw className="w-3.5 h-3.5" />
+              Generate QR Dinamis
             </button>
-          ))}
-        </nav>
-
-        {/* MODE RADAR GPS box from reference screenshot */}
-        <div className="bg-white/45 backdrop-blur-md border border-white/65 rounded-2xl p-3 flex flex-col gap-2 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-800">
-              MODE RADAR GPS
-            </span>
-            <span className="bg-sky-500/20 border border-sky-400/35 text-sky-900 text-[9px] font-black px-1.5 py-0.5 rounded-full">
-              {activeClass && isGeofenceActive ? `AKTIF ${geofenceRadius} METER` : "NONAKTIF"}
-            </span>
           </div>
-          <p className="text-[11px] text-slate-700 font-medium leading-snug">
-            {activeClass
-              ? `Presensi hanya sah dalam perimeter ${activeRoom} Kampus Pusat.`
-              : `Tidak ada sesi perkuliahan terjadwal hari ini (${todayDayName}).`}
-          </p>
-          <button
-            onClick={handleRegenerateQr}
-            className="bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 text-white font-bold text-xs py-2 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-1.5"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Generate QR Dinamis
-          </button>
-        </div>
-
-        {/* Sidebar Footer */}
-        <div className="flex flex-col gap-1 border-t border-white/25 pt-3">
-          <button
-            onClick={() => triggerToast("Pusat Bantuan SATPAMO: satpamo-support@ac.id")}
-            className="flex items-center gap-2 text-slate-800 hover:text-black text-xs px-2 py-2 rounded-lg hover:bg-white/20 transition-all font-semibold"
-          >
-            <HelpCircle className="w-4 h-4" />
-            Bantuan SATPAMO
-          </button>
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-2 text-red-600 hover:text-red-700 text-xs px-2 py-2 rounded-lg hover:bg-red-500/15 transition-all font-bold"
-          >
-            <LogOut className="w-4 h-4" />
-            Keluar
-          </button>
-        </div>
-      </aside>
-
-      {/* Mobile Drawer (screens < lg) */}
-      <AnimatePresence>
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
-            {/* Backdrop */}
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-slate-900/30 backdrop-blur-sm"
-              onClick={() => setMobileMenuOpen(false)}
-            />
-            {/* Drawer Content */}
-            <motion.aside
-              initial={{ x: "-100%" }}
-              animate={{ x: 0 }}
-              exit={{ x: "-100%" }}
-              transition={{ type: "spring", stiffness: 300, damping: 30 }}
-              className="relative w-72 max-w-[85vw] h-full flex flex-col py-6 px-4 gap-4 z-10 sidebar-glass"
-              style={{
-                background: "linear-gradient(180deg, rgba(255,255,255,0.85) 0%, rgba(224,242,254,0.85) 100%)",
-                boxShadow: "4px 0 24px rgba(56,189,248,0.15)",
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl glass-panel p-1 border border-white/80 shadow-xs flex items-center justify-center shrink-0">
-                    <img src="/logo-transparent.png" alt="SATPAMO Logo" className="w-full h-full object-contain" />
-                  </div>
-                  <div>
-                    <h1 className="text-xl font-black text-sky-600 tracking-tight leading-none">SATPAMO</h1>
-                    <p className="text-slate-500 text-[10px] font-black tracking-widest mt-0.5 uppercase">ADMIN</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="p-2 text-slate-800 hover:text-black rounded-xl hover:bg-white/40"
-                  aria-label="Tutup Menu"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {/* Profile Card */}
-              <div className="flex items-center gap-3 bg-white/50 border border-white/60 rounded-2xl px-3 py-2.5">
-                <AccountAvatar />
-                <div className="min-w-0">
-                  <p className="text-slate-900 text-xs font-black leading-tight truncate">
-                    {dosen?.username ?? "Dr. Yurii Kharlistov, M.T."}
-                  </p>
-                </div>
-              </div>
-
-              {/* Navigation */}
-              <nav className="flex flex-col gap-1.5 flex-1 mt-2 overflow-y-auto">
-                {navItems.map((item) => (
-                  <button
-                    key={item.label}
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      navigate(item.path);
-                    }}
-                    className={`flex items-center gap-3 px-3 py-3 rounded-xl text-sm font-semibold transition-all text-left ${
-                      item.active
-                        ? "bg-white/85 text-sky-800 font-extrabold shadow-sm border border-white/90"
-                        : "text-slate-700 hover:bg-white/40 hover:text-slate-950 font-semibold"
-                    }`}
-                  >
-                    {item.icon}
-                    <span className="flex-1">{item.label}</span>
-                    {item.active && (
-                      <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-sky-200 shrink-0" />
-                    )}
-                  </button>
-                ))}
-              </nav>
-
-              {/* Sidebar Footer */}
-              <div className="flex flex-col gap-1 border-t border-white/20 pt-3">
-                <button
-                  onClick={() => triggerToast("Pusat Bantuan SATPAMO: satpamo-support@ac.id")}
-                  className="flex items-center gap-2 text-slate-800 hover:text-black text-xs px-2 py-2.5 rounded-lg hover:bg-white/20 transition-all font-semibold"
-                >
-                  <HelpCircle className="w-4 h-4" />
-                  Bantuan SATPAMO
-                </button>
-                <button
-                  onClick={handleLogout}
-                  className="flex items-center gap-2 text-red-600 hover:text-red-700 text-xs px-2 py-2.5 rounded-lg hover:bg-red-500/15 transition-all font-bold"
-                >
-                  <LogOut className="w-4 h-4" />
-                  Keluar
-                </button>
-              </div>
-            </motion.aside>
-          </div>
-        )}
-      </AnimatePresence>
+        }
+      />
 
 
       {/* Main Content Area */}

@@ -12,7 +12,6 @@ const AttendanceDashboard = lazy(() =>
   import("./pages/AttendanceDashboard").then((m) => ({ default: m.AttendanceDashboard }))
 );
 const KelasList = lazy(() => import("./pages/KelasList").then((m) => ({ default: m.KelasList })));
-const MataKuliah = lazy(() => import("./pages/MataKuliah").then((m) => ({ default: m.MataKuliah })));
 const KelasDetail = lazy(() => import("./pages/KelasDetail").then((m) => ({ default: m.KelasDetail })));
 const KelasAttendance = lazy(() =>
   import("./pages/KelasAttendance").then((m) => ({ default: m.KelasAttendance }))
@@ -141,14 +140,6 @@ function App() {
               element={
                 <ProtectedRoute>
                   <KelasList />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/mata-kuliah"
-              element={
-                <ProtectedRoute>
-                  <MataKuliah />
                 </ProtectedRoute>
               }
             />
