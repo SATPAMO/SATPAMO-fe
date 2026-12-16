@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { CheckCircle2, Save, AlertCircle, Check } from "lucide-react";
-import { Navbar } from "../components/Navbar";
+import { CheckCircle2, Save, AlertCircle, Check, Menu } from "lucide-react";
+import { AdminSidebar } from "../components/AdminSidebar";
+import { TopHeaderBar } from "../components/TopHeaderBar";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import {
@@ -29,6 +30,7 @@ export function KelasAttendance() {
   const [data, setData] = useState<ClassAttendanceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Filter pertemuan / tanggal
   const [pertemuanKe, setPertemuanKe] = useState<number>(1);
@@ -146,27 +148,74 @@ export function KelasAttendance() {
 
   if (loading && !data) {
     return (
-      <div className="min-h-screen text-slate-800 relative overflow-hidden satpamo-page-bg font-sans">
-        <Navbar />
-        <div className="max-w-6xl mx-auto px-4 py-16 text-center text-slate-500 font-semibold">
-          Memuat lembar absensi kelas...
-        </div>
+      <div
+        className="min-h-screen flex text-slate-800 relative overflow-hidden satpamo-page-bg font-sans"
+        style={{
+          background: "linear-gradient(160deg, #e0f2fe 0%, #bae6fd 25%, #cfe9f8 50%, #e0ecf8 75%, #f0f7ff 100%)",
+          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        }}
+      >
+        <AdminSidebar
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+        />
+        <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 relative z-10 flex flex-col gap-5 w-full min-w-0">
+          <TopHeaderBar
+            leadingSlot={
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-1.5 text-slate-800 hover:text-black rounded-xl glass-pill hover:bg-white/40 transition-colors shrink-0"
+                aria-label="Buka Menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            }
+            isRefreshing={true}
+          />
+          <div className="max-w-6xl mx-auto px-4 py-16 text-center text-slate-500 font-semibold">
+            Memuat lembar absensi kelas...
+          </div>
+        </main>
       </div>
     );
   }
 
   if (error || !data) {
     return (
-      <div className="min-h-screen text-slate-800 relative overflow-hidden satpamo-page-bg font-sans">
-        <Navbar />
-        <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4 glass-panel rounded-3xl mt-12 p-8">
-          <AlertCircle className="w-12 h-12 text-rose-500 mx-auto" />
-          <h2 className="text-xl font-bold text-slate-900">Gagal Memuat Absensi</h2>
-          <p className="text-sm text-slate-600">{error || "Data tidak ditemukan."}</p>
-          <Button onClick={() => navigate("/kelas")} variant="outline" className="glass-pill rounded-xl">
-            Kembali ke Kelas
-          </Button>
-        </div>
+      <div
+        className="min-h-screen flex text-slate-800 relative overflow-hidden satpamo-page-bg font-sans"
+        style={{
+          background: "linear-gradient(160deg, #e0f2fe 0%, #bae6fd 25%, #cfe9f8 50%, #e0ecf8 75%, #f0f7ff 100%)",
+          fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        }}
+      >
+        <AdminSidebar
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+        />
+        <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 relative z-10 flex flex-col gap-5 w-full min-w-0">
+          <TopHeaderBar
+            leadingSlot={
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="lg:hidden p-1.5 text-slate-800 hover:text-black rounded-xl glass-pill hover:bg-white/40 transition-colors shrink-0"
+                aria-label="Buka Menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+            }
+          />
+          <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4 glass-panel rounded-3xl mt-12 p-8">
+            <AlertCircle className="w-12 h-12 text-rose-500 mx-auto" />
+            <h2 className="text-xl font-bold text-slate-900">Gagal Memuat Absensi</h2>
+            <p className="text-sm text-slate-600">{error || "Data tidak ditemukan."}</p>
+            <Button onClick={() => navigate("/kelas")} variant="outline" className="glass-pill rounded-xl">
+              Kembali ke Kelas
+            </Button>
+          </div>
+        </main>
       </div>
     );
   }
@@ -183,15 +232,40 @@ export function KelasAttendance() {
   };
 
   return (
-    <div className="min-h-screen text-slate-800 relative overflow-hidden satpamo-page-bg font-sans pb-20">
+    <div
+      className="min-h-screen flex text-slate-800 relative overflow-hidden satpamo-page-bg font-sans"
+      style={{
+        background: "linear-gradient(160deg, #e0f2fe 0%, #bae6fd 25%, #cfe9f8 50%, #e0ecf8 75%, #f0f7ff 100%)",
+        fontFamily: "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      }}
+    >
       {/* Decorative ambient blobs */}
       <div className="pointer-events-none absolute -top-32 -right-32 w-96 h-96 bg-sky-200/20 rounded-full blur-3xl" />
       <div className="pointer-events-none absolute top-1/2 left-1/3 w-72 h-72 bg-blue-100/30 rounded-full blur-3xl" />
       <div className="pointer-events-none absolute -bottom-24 right-1/4 w-96 h-96 bg-sky-200/20 rounded-full blur-3xl" />
 
-      <Navbar />
+      <AdminSidebar
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 relative z-10">
+      <main className="flex-1 overflow-y-auto no-scrollbar px-7 py-5 pb-24 space-y-6 relative z-10 w-full min-w-0">
+        <TopHeaderBar
+          leadingSlot={
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 text-slate-800 hover:text-black rounded-xl glass-pill hover:bg-white/40 transition-colors shrink-0"
+              aria-label="Buka Menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+          }
+          onRefresh={fetchAttendance}
+          isRefreshing={loading}
+          refreshTitle="Muat Ulang Lembar Absensi"
+        />
+
         {/* Navigation Breadcrumb */}
         <div className="flex items-center gap-2 text-xs text-slate-500">
           <button type="button" onClick={() => navigate("/kelas")} className="hover:text-sky-600 font-medium">
