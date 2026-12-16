@@ -1,0 +1,29 @@
+# Salin menjadi deploy.env lalu isi. deploy.env tidak ikut git.
+#   cp deploy.vars.example deploy.env
+# Lakukan di server DAN di device yang membangun APK.
+
+# Lokasi project di server (sama-be dan sama-fe bersebelahan).
+APP_DIR=/opt/sama
+
+# IP CT/VM Proxmox yang bisa diakses device lain di LAN.
+SERVER_IP=192.168.1.50
+
+TIMEZONE=Asia/Jakarta
+
+# Database MySQL lokal di server (dibuat oleh setup-server.sh).
+DB_NAME=sama
+DB_USER=sama
+DB_PASS=ganti-password-kuat
+
+# Wajib diganti, minimal 32 karakter acak.
+JWT_SECRET=ganti-dengan-secret-acak-panjang
+JWT_EXPIRES_IN=7d
+
+# Opsional.
+GEMINI_API_KEY=
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USER=
+SMTP_PASS=
+MAIL_DOMAIN_BLOCKLIST=satpamo.ac.id
+DOSEN_REGISTRATION_CODE=
